@@ -34,8 +34,9 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QHeaderView,
     QTabWidget,
+    QScrollArea,
 )
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QShortcut, QKeySequence
 
 from kuka_robot import KUKARobot
@@ -43,6 +44,7 @@ from base_camera import BaseCamera
 from camera_factory import create_camera, list_available_camera_names, get_settings_file_filter
 from image_view import ZoomableImageLabel
 from vision_tab_mixin import VisionTabMixin
+from robot_control_mixin import RobotControlMixin
 from bin_picking_tab import BinPickingTab
 from cad_matching_tab import CADMatchingTab
 from surface_tracking_tab import SurfaceTrackingTab
@@ -681,8 +683,22 @@ class DataCollectionTab(QWidget, ImageViewerMixin):
         self.main.statusBar().showMessage(f"캘리브레이션 완료 (비교: '{best_name}' 채택)")
 
 
-class VerificationTab(VisionTabMixin, QWidget, ImageViewerMixin):
-    """탭 2: 캘리브레이션 검증 (체커보드 0번 코너 → 로봇 타겟 위치 계산)"""
+class VerificationTab(VisionTabMixin, RobotControlMixin, QWidget, ImageViewerMixin):
+    """탭 2: 캘리브레이션 검증 (체커보드 0번 코너 → 로봇 타겟 위치 계산 → 그 위치로 이동)
+
+    로봇 이동은 RobotControlMixin 공용이다 — 빈 픽킹 탭 '선택 위치로 이동'과 같은 함수
+    (_execute_move)와 같은 안전장치(Z 한계, AUT 속도 상한, Space 비상정지, 모션 잠금)를 쓴다.
+    이 탭이 정하는 것은 '어디로 가는가'(_move_target) 뿐이다.
+    """
+
+    # '이동 대상' 콤보 항목 (표시 이름, _verify_poses 키)
+    MOVE_TARGET_ITEMS = (
+        ("타겟 위치 (회전 유지)", "keep"),
+        ("수직 접근 자세 (법선)", "normal"),
+    )
+    # 표면 위 여유(mm) 초기값 — 계산된 점은 체커보드 '표면'이라 그대로 가면 그리퍼가 판에 닿는다.
+    HOVER_DEFAULT_MM = 10
+    MOVE_NO_TARGET_MSG = "먼저 캡처한 뒤 '타겟 위치 계산'을 누르세요"
 
     def __init__(self, main_window):
         super().__init__()
@@ -692,9 +708,24 @@ class VerificationTab(VisionTabMixin, QWidget, ImageViewerMixin):
         self.corner_cam = None  # 체커보드 0번 코너의 카메라 좌표 (3D, mm)
         self.normal_cam = None  # 체커보드 평면 법선 (카메라 좌표계)
         self.current_tcp = None  # 현재 로봇 TCP
+        # 이동 후보 자세 (base 좌표계, 여유 적용 전) — '타겟 위치 계산' 이 채우고 새 캡처가 비운다.
+        # 키: "keep"(회전 유지) / "normal"(수직 접근, 법선을 못 구하면 없음)
+        self._verify_poses = {}
+
+        # RobotControlMixin 이 요구하는 상태 (robot_control_mixin.py 모듈 설명 참고).
+        # 이 탭은 _move_target() 을 오버라이드하므로 target_pose 는 쓰지 않고, 시퀀스 큐도 없다.
+        self.target_pose = None
+        self.selected_idx = None
+        self.user_queue = []
+        self._current_mode = "?"
 
         self._init_image_viewer()
         self._init_ui()
+
+        # 운전 모드 폴링 (AUT 면 _effective_speed 가 속도를 50% 로 제한 — 다른 로봇 탭과 동일)
+        self._mode_timer = QTimer(self)
+        self._mode_timer.timeout.connect(self._refresh_mode_display)
+        self._mode_timer.start(2000)
 
     def _init_ui(self):
         layout = QVBoxLayout(self)
@@ -725,6 +756,10 @@ class VerificationTab(VisionTabMixin, QWidget, ImageViewerMixin):
         top_row.addWidget(self.board_h)
 
         top_row.addStretch()
+        # 로봇 운전 모드 (T1/T2/AUT) — 색은 RobotControlMixin._refresh_mode_display 가 칠한다
+        self.mode_label = QLabel("모드: ?")
+        self.mode_label.setStyleSheet("padding: 4px 10px; font-weight: bold; background-color: #BDBDBD; color: white; border-radius: 3px;")
+        top_row.addWidget(self.mode_label)
         layout.addLayout(top_row)
 
         splitter = QSplitter(Qt.Horizontal)
@@ -819,12 +854,22 @@ class VerificationTab(VisionTabMixin, QWidget, ImageViewerMixin):
             approach_layout.addLayout(row)
         info_layout.addWidget(approach_group)
 
+        # 계산한 타겟으로 로봇 이동 (RobotControlMixin 공용 빌더 조립)
+        info_layout.addWidget(self._build_verify_move_group())
+
         info_layout.addStretch()
-        splitter.addWidget(info_widget)
+        # 이동 그룹이 붙어 세로로 길어졌으므로 작은 화면에서도 잘리지 않게 스크롤로 감싼다
+        info_scroll = QScrollArea()
+        info_scroll.setWidget(info_widget)
+        info_scroll.setWidgetResizable(True)
+        info_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        info_scroll.setMinimumWidth(360)
+        splitter.addWidget(info_scroll)
         splitter.setSizes([850, 350])
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 1)
-        layout.addWidget(splitter)
+        # stretch=1: 남는 세로 공간은 이미지/정보 영역이 갖는다 (안 주면 위쪽 줄의 모드 라벨이 늘어난다)
+        layout.addWidget(splitter, stretch=1)
 
         # 액션 버튼
         btn_layout = QHBoxLayout()
@@ -842,12 +887,99 @@ class VerificationTab(VisionTabMixin, QWidget, ImageViewerMixin):
         self.btn_compute.setEnabled(False)
         btn_layout.addWidget(self.btn_compute)
 
+        # 타겟으로 이동 — 빈 픽킹 '선택 위치로 이동'과 같은 버튼·함수(RobotControlMixin).
+        # 설정은 오른쪽 패널에 있지만 버튼은 여기 둔다: 캡처 → 계산 → 이동 순서가 한 줄에 보이고,
+        # 오른쪽 패널을 스크롤하지 않아도 항상 눌 수 있다.
+        self._build_move_button("타겟으로 이동")
+        self.btn_move.setMinimumHeight(50)  # 같은 줄의 두 버튼과 높이 맞춤
+        btn_layout.addWidget(self.btn_move)
+
         layout.addLayout(btn_layout)
 
         # 탭 활성 시에만 동작하는 단축키
         sc_c = QShortcut(QKeySequence("C"), self)
         sc_c.setContext(Qt.WidgetWithChildrenShortcut)
         sc_c.activated.connect(self._capture)
+
+    def _build_verify_move_group(self) -> QGroupBox:
+        """`로봇 이동` 그룹 — '타겟으로 이동'(아래 버튼 줄)의 설정과 Home·비상정지.
+
+        설정 행(방식/속도/접근·철수/Z 최소)·Home 행·비상정지는 RobotControlMixin 공용 빌더를
+        그대로 쓴다 (빈 픽킹 탭과 같은 배치·같은 동작). 진공·픽·놓기·시퀀스 큐는 체커보드
+        검증에 필요 없어 넣지 않았다.
+        """
+        group = QGroupBox("로봇 이동 (타겟 확인)")
+        layout = QVBoxLayout(group)
+
+        target_row = QHBoxLayout()
+        target_row.addWidget(QLabel("이동 대상:"))
+        self.move_target_combo = QComboBox()
+        for text, key in self.MOVE_TARGET_ITEMS:
+            self.move_target_combo.addItem(text, key)
+        self.move_target_combo.setToolTip(
+            "타겟 위치 (회전 유지): 손목 자세는 지금 그대로, 위치만 0번 코너로 — 처음 확인할 때 가장 안전\n"
+            "수직 접근 자세 (법선): 그리퍼 축을 체커보드 면에 수직으로 세워서 — 빈 픽킹 '법선' 모드와 같은 계산"
+        )
+        target_row.addWidget(self.move_target_combo, stretch=1)
+        layout.addLayout(target_row)
+
+        hover_row = QHBoxLayout()
+        hover_row.addWidget(QLabel("표면 위 여유(mm):"))
+        self.hover_spin = QSpinBox()
+        self.hover_spin.setRange(0, 200)
+        self.hover_spin.setValue(self.HOVER_DEFAULT_MM)
+        self.hover_spin.setFixedWidth(70)
+        self.hover_spin.setToolTip(
+            "계산된 점(체커보드 표면)에서 이만큼 물러난 곳에서 멈춘다.\n"
+            "물러나는 방향 = Tool +Z 반대 (그리퍼가 다가가는 방향의 반대, 접근/철수와 같은 방향).\n"
+            "캘리브레이션 오차로 그리퍼가 판을 누르는 것을 막고, 위에서 XY 정렬을 눈으로 확인하기 위함.\n"
+            "0 이면 표면까지 간다."
+        )
+        hover_row.addWidget(self.hover_spin)
+        hover_row.addStretch()
+        layout.addLayout(hover_row)
+
+        self._build_move_settings_rows(layout)
+        layout.addLayout(self._build_home_row())
+        self._build_safety_rows(layout)
+        return group
+
+    def _move_target(self):
+        """RobotControlMixin._execute_move 훅 — 콤보로 고른 자세에 '표면 위 여유'를 적용해 돌려준다.
+
+        여유는 Tool +Z 반대 방향으로 뺀다. 그리퍼는 Tool +Z 방향으로 다가가므로
+        (calibration.compute_approach_pose 의 가정) 그 반대가 '표면에서 물러나는' 방향이고,
+        접근/철수 지점을 구하는 _compute_approach_position 과 같은 계산이다.
+        회전(A/B/C)은 바꾸지 않는다.
+        """
+        pose = self._verify_poses.get(self.move_target_combo.currentData())
+        if pose is None:
+            return None
+        pose = {k: float(v) for k, v in pose.items()}
+        hover = self.hover_spin.value()
+        if hover > 0:
+            pose["x"], pose["y"], pose["z"] = self._compute_approach_position(pose, hover)
+        return pose
+
+    def _move_target_label(self):
+        hover = self.hover_spin.value()
+        where = f"표면 위 {hover}mm" if hover > 0 else "표면까지 (여유 0)"
+        return f"체커보드 0번 코너 — {self.move_target_combo.currentText()}, {where}"
+
+    def _set_normal_target_available(self, ok: bool):
+        """법선을 못 구했으면 '수직 접근 자세' 항목을 비활성화하고 '회전 유지'로 돌린다."""
+        normal_idx = self.move_target_combo.findData("normal")
+        self.move_target_combo.model().item(normal_idx).setEnabled(ok)
+        if not ok and self.move_target_combo.currentIndex() == normal_idx:
+            self.move_target_combo.setCurrentIndex(self.move_target_combo.findData("keep"))
+
+    def _clear_move_targets(self):
+        """이전 계산 결과로 이동하지 못하게 비운다 — 새 캡처 시 호출 (체커보드를 옮겼을 수 있음)."""
+        self._verify_poses = {}
+        self.btn_move.setEnabled(False)
+        for labels in (self.target_labels, self.approach_labels):
+            for lab in labels.values():
+                lab.setText("---")
 
     def _update_calib_label(self, name: str):
         # 검증 탭은 파일명과 모드 라벨이 분리돼 있다
@@ -872,6 +1004,8 @@ class VerificationTab(VisionTabMixin, QWidget, ImageViewerMixin):
             QMessageBox.warning(self, "오류", "카메라가 캡처 준비되지 않았습니다 (Zivid 는 YML 로드 필요)")
             return
 
+        # 새 캡처 = 새 장면. 캡처가 실패해도 이전 타겟으로는 이동하지 못하게 먼저 비운다.
+        self._clear_move_targets()
         self.main.statusBar().showMessage("캡처 중...")
         QApplication.processEvents()
 
@@ -978,16 +1112,23 @@ class VerificationTab(VisionTabMixin, QWidget, ImageViewerMixin):
         }
         for axis in ["X", "Y", "Z", "A", "B", "C"]:
             self.target_labels[axis].setText(f"{target[axis.lower()]:.2f}")
+        poses = {"keep": target}
 
         # === 수직 접근 자세 (법선 방향) ===
         if normal_base is not None:
             approach = compute_approach_pose(point_base, normal_base, self.current_tcp)
             for axis in ["X", "Y", "Z", "A", "B", "C"]:
                 self.approach_labels[axis].setText(f"{approach[axis.lower()]:.2f}")
+            poses["normal"] = approach
             logger.info(f"계산된 수직 접근 자세: {approach}")
         else:
             for axis in ["X", "Y", "Z", "A", "B", "C"]:
                 self.approach_labels[axis].setText("---")
+
+        # '타겟으로 이동' 후보 등록 → 버튼 활성화 (이동은 RobotControlMixin._execute_move)
+        self._verify_poses = poses
+        self._set_normal_target_available("normal" in poses)
+        self.btn_move.setEnabled(True)
 
         self.main.statusBar().showMessage(f"타겟 위치: X={target['x']:.2f}, Y={target['y']:.2f}, Z={target['z']:.2f}")
         logger.info(f"계산된 타겟 위치: {target}")
@@ -1448,6 +1589,7 @@ class VisuPickApp(QMainWindow):
                 self.statusBar().showMessage(f"로봇 연결 성공 (Tool:{tool}, Base:{base}) — {pose_msg}")
                 self.data_tab._update_tcp()
                 self.verification_tab._update_tcp()
+                self.verification_tab._on_robot_connected()  # Home 버튼·모드 라벨 (RobotControlMixin)
                 # bin picking / CAD 매칭 탭에도 home 저장 알림 (UI 갱신)
                 if hasattr(self, "bin_picking_tab"):
                     self.bin_picking_tab._on_robot_connected()

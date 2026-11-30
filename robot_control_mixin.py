@@ -1,25 +1,28 @@
 """
-RobotControlMixin — BinPickingTab과 CADMatchingTab이 공유하는 로봇 제어 /
-시퀀스 큐 / 안전 기능 메서드 모음.
+RobotControlMixin — 로봇을 움직이는 탭(빈 픽킹 / CAD 매칭 / 표면 추적 / 검증)이 공유하는
+로봇 제어 / 시퀀스 큐 / 안전 기능 메서드 모음.
 
-두 탭에서 중복되던 19개 메서드를 이 믹스인으로 추출했다. 동작은 완전히 동일하며
+빈 픽킹·CAD 매칭 두 탭에서 중복되던 메서드를 이 믹스인으로 추출했다. 동작은 완전히 동일하며
 (객체/인스턴스 명사 차이만 SEQ_OBJECT_NOUN 클래스 속성으로 매개변수화),
-각 탭은 `class XxxTab(RobotControlMixin, QWidget)` 형태로 상속한다.
+각 탭은 `class XxxTab(VisionTabMixin, RobotControlMixin, QWidget)` 형태로 상속한다.
+"선택 위치로 이동"(_execute_move)도 여기 있다 — 탭은 목표만 정한다
+(_move_target / _move_target_label 훅, 기본은 self.target_pose).
 
 동작뿐 아니라 **레이아웃도** 여기서 소유한다. 탭들이 똑같은 패널 코드를 복붙하는 바람에
 버튼 하나 옮기려면 탭마다 손을 대야 했고 배치가 조금씩 어긋났기 때문에, 다음 빌더로 합쳤다:
   _build_move_group()  — `로봇 이동 제어` 그룹박스 통째로 (빈 픽킹 / CAD 매칭)
   _build_seq_group()   — `시퀀스 큐` 그룹박스 통째로 (빈 픽킹 / CAD 매칭)
-  _build_home_row() / _build_place_row() / _build_safety_rows() / _build_vacuum_row()
-                       — 패널 전체는 안 맞고 일부 행만 필요한 탭(표면 추적)이 골라 쓰는 하위 빌더
+  _build_move_settings_rows() / _build_move_button() / _build_home_row() / _build_place_row()
+  / _build_safety_rows() / _build_vacuum_row()
+                       — 패널 전체는 안 맞고 일부 행만 필요한 탭(표면 추적, 검증)이 골라 쓰는 하위 빌더
 이 빌더들이 믹스인의 나머지 메서드가 참조하는 위젯을 만든다: speed_spin, z_min_spin,
 move_mode_combo, use_approach, approach_dist, action_list, btn_move, btn_move_home,
 btn_set_home, btn_move_place, btn_set_place, btn_add_obj_to_seq, btn_add_home_to_seq …
 
 빌더가 만들지 않아 **탭이 직접 준비해야 하는** 것: self.main (.robot, .home_pose,
-.statusBar()), self.target_pose, self.selected_idx, self.user_queue, self._current_mode.
-또한 탭 고유의 self._execute_move() 를 호출한다 (MRO상 탭 구현이 사용됨).
-_refresh_mode_display 는 세 탭이 사실상 같은 코드여서 이 믹스인으로 통합했다.
+.statusBar()), self.target_pose, self.selected_idx, self.user_queue, self._current_mode,
+self.mode_label(+ 2초 _mode_timer → _refresh_mode_display).
+_refresh_mode_display 는 탭들이 사실상 같은 코드여서 이 믹스인으로 통합했다.
 """
 
 import time
@@ -44,7 +47,7 @@ from PySide6.QtWidgets import (
 )
 
 from calibration import tcp_to_homogeneous
-from kuka_robot import is_auto_mode
+from kuka_robot import is_auto_mode, normalize_robot_mode
 
 logger = logging.getLogger(__name__)
 
@@ -222,7 +225,14 @@ class RobotControlMixin:
             m = self.main.robot.read_variable("$MODE_OP")
             if m:
                 self._current_mode = normalize_robot_mode(m)
-        except Exception:
+            self._mode_poll_error_logged = False
+        except Exception as e:
+            # 통신 오류는 2초 뒤 다시 시도하면 되므로 넘어간다. 단, 조용히 삼키면 코드 버그도
+            # 숨는다 — normalize_robot_mode import 누락(NameError)이 석 달간 안 보여서 AUT 50%
+            # 속도 상한이 꺼져 있었다 (docs/troubleshooting.md). 그래서 연속 실패의 첫 번째는 남긴다.
+            if not getattr(self, "_mode_poll_error_logged", False):
+                logger.warning(f"로봇 모드($MODE_OP) 읽기 실패 — 같은 실패가 이어지면 생략: {e!r}")
+                self._mode_poll_error_logged = True
             return
 
         mode = self._current_mode
@@ -244,7 +254,7 @@ class RobotControlMixin:
         self.btn_set_home.setEnabled(True)
         if self.main.home_pose:
             self.btn_move_home.setEnabled(True)
-            self.btn_add_home_to_seq.setEnabled(True)
+            self._enable_if_present("btn_add_home_to_seq")  # 시퀀스 큐가 없는 탭(검증)도 있음
         # 진공/픽 버튼 (탭이 _build_vacuum_row() 를 호출한 경우에만 존재)
         for name in (
             "btn_vac_on",
@@ -256,10 +266,14 @@ class RobotControlMixin:
             "btn_add_pick_to_seq",
             "btn_auto_start",
         ):
-            btn = getattr(self, name, None)
-            if btn is not None:
-                btn.setEnabled(True)
+            self._enable_if_present(name)
         self._refresh_mode_display()
+
+    def _enable_if_present(self, name: str) -> None:
+        """버튼이 이 탭에 있으면 켠다. 탭마다 쓰는 하위 빌더가 달라 없는 버튼도 있다."""
+        btn = getattr(self, name, None)
+        if btn is not None:
+            btn.setEnabled(True)
 
     # ============================================================
     # 공용 UI 빌더 — "로봇 이동 제어" / "시퀀스 큐" 패널
@@ -302,6 +316,34 @@ class RobotControlMixin:
         group = QGroupBox("로봇 이동 제어")
         layout = QVBoxLayout(group)
 
+        # --- 방식 / 속도 / 접근·철수 / Z 최소 (검증 탭과 공용 하위 빌더) ---
+        self._build_move_settings_rows(layout)
+
+        # --- 흡착대기(s) — Z 최소와 같은 "설정" 성격이라 바로 아래 배치 ---
+        dwell_row = QHBoxLayout()
+        dwell_row.addWidget(QLabel("흡착대기(s):"))
+        dwell_row.addWidget(self._make_dwell_spin())
+        dwell_row.addStretch()
+        layout.addLayout(dwell_row)
+        # 이 그룹이 흡착대기·놓기 버튼을 자체 행으로 만들었으므로, 아래
+        # _build_vacuum_row() 가 같은 위젯을 또 만들지 않게 인스턴스 속성으로 덮어쓴다.
+        self.DWELL_SPIN_IN_OWN_ROW = True
+        self.PLACE_BUTTONS_IN_OWN_ROW = True
+
+        layout.addWidget(self._build_move_button())
+
+        layout.addLayout(self._build_home_row())
+        layout.addLayout(self._build_place_row())
+        layout.addLayout(self._build_vacuum_row())
+        self._build_safety_rows(layout)
+        return group
+
+    def _build_move_settings_rows(self, layout: QVBoxLayout) -> None:
+        """이동 설정 4행 — 방식(LIN/PTP) / 속도(%) / 접근·철수 / Z 최소(mm).
+
+        _execute_move 가 이 위젯들(move_mode_combo, speed_spin, use_approach, approach_dist,
+        z_min_spin)을 이름으로 읽는다. `로봇 이동 제어` 그룹 전체가 필요 없는 탭(검증)도
+        같은 이동 기능을 쓰려면 이 행들은 있어야 하므로 따로 떼어 냈다."""
         # --- 이동 방식 (LIN = 직선 보간 / PTP = 관절 최단 경로) ---
         mode_row = QHBoxLayout()
         mode_row.addWidget(QLabel("방식:"))
@@ -355,30 +397,14 @@ class RobotControlMixin:
         zlim_row.addStretch()
         layout.addLayout(zlim_row)
 
-        # --- 흡착대기(s) — Z 최소와 같은 "설정" 성격이라 바로 아래 배치 ---
-        dwell_row = QHBoxLayout()
-        dwell_row.addWidget(QLabel("흡착대기(s):"))
-        dwell_row.addWidget(self._make_dwell_spin())
-        dwell_row.addStretch()
-        layout.addLayout(dwell_row)
-        # 이 그룹이 흡착대기·놓기 버튼을 자체 행으로 만들었으므로, 아래
-        # _build_vacuum_row() 가 같은 위젯을 또 만들지 않게 인스턴스 속성으로 덮어쓴다.
-        self.DWELL_SPIN_IN_OWN_ROW = True
-        self.PLACE_BUTTONS_IN_OWN_ROW = True
-
-        # --- 선택 위치로 이동 (큰 파랑) ---
-        self.btn_move = QPushButton("선택 위치로 이동")
+    def _build_move_button(self, text: str = "선택 위치로 이동") -> QPushButton:
+        """큰 파란 이동 버튼 (self.btn_move) → _execute_move. 처음엔 비활성 — 목표가 생기면 탭이 켠다."""
+        self.btn_move = QPushButton(text)
         self.btn_move.setMinimumHeight(45)
         self.btn_move.setStyleSheet("font-size: 14px; font-weight: bold; background-color: #1976D2; color: white;")
         self.btn_move.clicked.connect(self._execute_move)
         self.btn_move.setEnabled(False)
-        layout.addWidget(self.btn_move)
-
-        layout.addLayout(self._build_home_row())
-        layout.addLayout(self._build_place_row())
-        layout.addLayout(self._build_vacuum_row())
-        self._build_safety_rows(layout)
-        return group
+        return self.btn_move
 
     def _build_home_row(self) -> QHBoxLayout:
         """[🏠 Home 으로 이동 | 📍 Home 재설정] 한 줄 (2:1 비율)."""
@@ -1079,7 +1105,7 @@ class RobotControlMixin:
             logger.warning("관절값($AXIS_ACT)을 읽지 못해 Home 은 Cartesian 으로만 저장됨 (관절 복귀 비활성)")
         self.main._save_teach_poses()  # 앱을 껐다 켜도 유지되도록 teach_poses.json 에 기록
         self.btn_move_home.setEnabled(True)
-        self.btn_add_home_to_seq.setEnabled(True)
+        self._enable_if_present("btn_add_home_to_seq")
         self.main.statusBar().showMessage(f"📍 Home 재설정됨: X={cur['x']:.1f}, Y={cur['y']:.1f}, Z={cur['z']:.1f}")
         logger.info(f"Home 재설정: {cur}")
 
@@ -1165,6 +1191,157 @@ class RobotControlMixin:
             return
 
         self._move_to_taught("놓기 위치", "📦", place, getattr(self.main, "place_axis", None))
+
+    # ============================================================
+    # 선택 위치로 이동 (단일 이동) — 빈 픽킹 / CAD 매칭 / 검증 탭 공용
+    # ============================================================
+    #
+    # 예전에는 빈 픽킹 탭과 CAD 매칭 탭에 거의 같은 _execute_move 가 한 벌씩 있었다
+    # (확인창 문구만 달랐다). 검증 탭에도 같은 기능이 필요해져 세 벌이 되기 전에 여기로
+    # 올렸다. 탭마다 다른 것은 "어디로 가는가" 뿐이라 그 부분만 훅으로 뺐다:
+    #   _move_target()       — 목표 자세 (기본: 탭이 대상을 고를 때 채워 두는 self.target_pose)
+    #   _move_target_label() — 확인창에 보일 대상 설명 (기본: 없음)
+    #   MOVE_NO_TARGET_MSG   — 목표가 없을 때 안내 문구
+
+    MOVE_NO_TARGET_MSG = "먼저 객체를 선택하세요"
+
+    def _move_target(self) -> Optional[Dict[str, float]]:
+        """'선택 위치로 이동' 이 갈 base 좌표계 자세 {x, y, z, a, b, c} (mm, deg). 없으면 None.
+
+        검증 탭처럼 이동 직전에 목표를 조립하는 탭(대상 콤보·표면 위 여유 반영)은 오버라이드한다.
+        """
+        return self.target_pose
+
+    def _move_target_label(self) -> Optional[str]:
+        """확인창 맨 위에 보일 '무엇으로 가는지' 한 줄. None 이면 생략."""
+        return None
+
+    def _execute_move(self):
+        """목표 자세로 로봇 이동 — 모션 큐에 1개(단일) 또는 3개(접근 → 목표 → 철수)를 넣는다.
+
+        확인창에서 Yes 를 눌러야 큐에 들어가고, 실제 구동은 로봇 쪽 KRL(ext_move)이 한다.
+        안전 순서: 모션 잠금 → 목표·로봇 확인 → 목표 Z 한계 → (접근 사용 시) 접근 지점 Z 한계 → 확인창.
+        """
+        if not self._check_motion_allowed():
+            return
+        p = self._move_target()
+        if p is None:
+            QMessageBox.warning(self, "오류", self.MOVE_NO_TARGET_MSG)
+            return
+
+        if self.main.robot is None:
+            QMessageBox.warning(self, "오류", "로봇이 연결되지 않았습니다")
+            return
+
+        # 안전 검증: Z 한계
+        if not self._validate_z(p["z"]):
+            return
+
+        is_lin = self.move_mode_combo.currentText().startswith("LIN")
+        # AUT 모드면 50% 상한 적용
+        speed = self._effective_speed(self.speed_spin.value())
+        use_approach = self.use_approach.isChecked()
+        offset = self.approach_dist.value()
+
+        # 접근/철수 지점 — 시퀀스 경로와 같은 헬퍼로 계산 (확인창 표시 + Z 검증용)
+        approach_xyz = None
+        if use_approach:
+            approach_xyz = self._compute_approach_position(p, offset)
+            # approach 지점 Z도 안전 한계 검증 (Tool +Z가 옆/위면 바닥 아래로 갈 수 있음)
+            if not self._validate_z(approach_xyz[2]):
+                return
+
+        label = self._move_target_label()
+        target_line = f"대상: {label}\n" if label else ""
+        method = "LIN (직선)" if is_lin else "PTP (최단)"
+        aut_note = " (AUT 50% 상한 적용)" if self._is_aut_mode() else ""
+
+        # 안전 확인 다이얼로그
+        if use_approach:
+            msg = (
+                f"⚠ 로봇 이동 확인 (접근/철수 모드, 큐에 3개 모션 추가)\n\n"
+                f"{target_line}"
+                f"방식: {method}\n"
+                f"속도: {speed}%{aut_note}\n"
+                f"접근 거리: {offset}mm (Tool +Z 반대 방향으로 물러난 지점)\n\n"
+                f"[1] Approach (위로):\n"
+                f"  X: {approach_xyz[0]:.2f}, Y: {approach_xyz[1]:.2f}, Z: {approach_xyz[2]:.2f}\n\n"
+                f"[2] Target (정밀 접근):\n"
+                f"  X: {p['x']:.2f}, Y: {p['y']:.2f}, Z: {p['z']:.2f}\n"
+                f"  A: {p['a']:.2f}, B: {p['b']:.2f}, C: {p['c']:.2f}\n\n"
+                f"[3] Retract (다시 위로):\n"
+                f"  X: {approach_xyz[0]:.2f}, Y: {approach_xyz[1]:.2f}, Z: {approach_xyz[2]:.2f}\n\n"
+                f"⚠ T1 모드 - 데드맨+시작 버튼 잡고 있어야 이동\n"
+                f"⚠ 비상시 Space 또는 비상정지 버튼\n\n"
+                f"진행하시겠습니까?"
+            )
+        else:
+            msg = (
+                f"⚠ 로봇 이동 확인 (단일 모션)\n\n"
+                f"{target_line}"
+                f"방식: {method}\n"
+                f"속도: {speed}%{aut_note}\n\n"
+                f"목표 위치:\n"
+                f"  X: {p['x']:.2f} mm\n"
+                f"  Y: {p['y']:.2f} mm\n"
+                f"  Z: {p['z']:.2f} mm\n"
+                f"  A: {p['a']:.2f} °\n"
+                f"  B: {p['b']:.2f} °\n"
+                f"  C: {p['c']:.2f} °\n\n"
+                f"⚠ T1 모드 - 데드맨+시작 버튼 잡고 있어야 이동\n\n"
+                f"진행하시겠습니까?"
+            )
+
+        ret = QMessageBox.question(self, "로봇 이동 확인", msg, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if ret != QMessageBox.Yes:
+            return
+
+        try:
+            self.main.robot.set_speed(speed)
+
+            def add_motion(x, y, z, a, b, c):
+                if is_lin:
+                    return self.main.robot.add_move_lin(x, y, z, a, b, c)
+                return self.main.robot.add_move_ptp(x, y, z, a, b, c)
+
+            slots_added = []
+            if use_approach:
+                # 1) Approach: 목표에서 Tool +Z 반대로 물러난 지점, 같은 자세 (선택한 방식)
+                ax, ay, az = approach_xyz
+                slot1 = add_motion(ax, ay, az, p["a"], p["b"], p["c"])
+                if slot1 is None:
+                    QMessageBox.critical(self, "오류", "Approach 모션 추가 실패")
+                    return
+                slots_added.append(slot1)
+
+                # 2) Target: 정밀 접근 (LIN 강제 - 안전)
+                slot2 = self.main.robot.add_move_lin(p["x"], p["y"], p["z"], p["a"], p["b"], p["c"])
+                if slot2 is None:
+                    QMessageBox.critical(self, "오류", "Target 모션 추가 실패")
+                    return
+                slots_added.append(slot2)
+
+                # 3) Retract: 다시 Approach 위치로 (LIN 강제 - 안전)
+                slot3 = self.main.robot.add_move_lin(ax, ay, az, p["a"], p["b"], p["c"])
+                if slot3 is None:
+                    QMessageBox.critical(self, "오류", "Retract 모션 추가 실패")
+                    return
+                slots_added.append(slot3)
+
+                self.main.statusBar().showMessage(f"✅ 접근/철수 3단계 큐 추가 (slots={slots_added}). SmartPAD에서 데드맨+시작 버튼으로 진행")
+                logger.info(f"이동 [{label or '-'}] (Approach/Target/Retract) slots={slots_added}, target={p}, offset={offset}")
+            else:
+                slot = add_motion(p["x"], p["y"], p["z"], p["a"], p["b"], p["c"])
+                if slot is None:
+                    QMessageBox.critical(self, "오류", "큐에 모션 추가 실패")
+                    return
+                slots_added.append(slot)
+                self.main.statusBar().showMessage(f"✅ 모션 큐 추가 (slot={slot}). SmartPAD에서 데드맨+시작 버튼으로 진행")
+                logger.info(f"이동 [{label or '-'}] {'LIN' if is_lin else 'PTP'}, slot={slot}, target={p}")
+
+        except Exception as e:
+            QMessageBox.critical(self, "오류", f"이동 명령 실패:\n{e}")
+            logger.error(f"이동 명령 오류: {e}")
 
     def _clear_motion_queue(self):
         """KRL 큐의 모든 슬롯을 0으로 리셋 (대기 중인 이동 취소)."""

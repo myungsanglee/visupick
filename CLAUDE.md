@@ -26,11 +26,11 @@ python main.py                 # 유일한 진입점 — GUI 실행
 
 **탭 5개, 믹스인 2개:**
 - [main.py](main.py)에 `DataCollectionTab`과 `VerificationTab`이 정의됨 (둘 다 `ImageViewerMixin` 사용).
-- `BinPickingTab`([bin_picking_tab.py](bin_picking_tab.py)), `CADMatchingTab`([cad_matching_tab.py](cad_matching_tab.py)), `SurfaceTrackingTab`([surface_tracking_tab.py](surface_tracking_tab.py))은 모두 [robot_control_mixin.py](robot_control_mixin.py)의 `RobotControlMixin`을 상속한다. 이 믹스인이 *공유* 로봇 모션 기능을 제공한다: 단일 이동, 시퀀스 큐, Z 안전 한계, AUT 속도 상한, `Space` 키 비상정지, **모션 잠금**(`_check_motion_allowed` — 모든 모션 진입점에서 호출하고, 탭이 `_motion_blocked_reason()` 을 오버라이드해 상황을 추가한다. 예: SAM3 실시간 검출 중. 버튼 비활성화는 보조일 뿐 하드 가드가 본체이고, 비상정지 계열은 절대 잠그지 않는다).
+- `BinPickingTab`([bin_picking_tab.py](bin_picking_tab.py)), `CADMatchingTab`([cad_matching_tab.py](cad_matching_tab.py)), `SurfaceTrackingTab`([surface_tracking_tab.py](surface_tracking_tab.py)), 그리고 `VerificationTab`(main.py — 계산한 체커보드 타겟으로 이동)은 모두 [robot_control_mixin.py](robot_control_mixin.py)의 `RobotControlMixin`을 상속한다. 이 믹스인이 *공유* 로봇 모션 기능을 제공한다: 단일 이동(`_execute_move` 한 벌 — 탭은 목표만 `_move_target()` / `_move_target_label()` 훅으로 정한다. 기본은 `self.target_pose`), 시퀀스 큐, Z 안전 한계, AUT 속도 상한, `Space` 키 비상정지, **모션 잠금**(`_check_motion_allowed` — 모든 모션 진입점에서 호출하고, 탭이 `_motion_blocked_reason()` 을 오버라이드해 상황을 추가한다. 예: SAM3 실시간 검출 중. 버튼 비활성화는 보조일 뿐 하드 가드가 본체이고, 비상정지 계열은 절대 잠그지 않는다).
 
-  믹스인은 **동작뿐 아니라 레이아웃도 소유한다** — `_build_move_group()`(`로봇 이동 제어` 그룹박스 통째로), `_build_seq_group()`(`시퀀스 큐` 그룹박스 통째로), 그리고 하위 빌더 `_build_home_row` / `_build_place_row` / `_build_vacuum_row` / `_build_safety_rows`. 빈 픽킹·CAD 매칭 탭의 `_init_ui` 는 앞의 두 빌더를 부르는 두 줄이 전부고, 구성이 다른 표면 추적 탭(`실행 제어` 그룹)은 하위 빌더만 골라 쓴다.
+  믹스인은 **동작뿐 아니라 레이아웃도 소유한다** — `_build_move_group()`(`로봇 이동 제어` 그룹박스 통째로), `_build_seq_group()`(`시퀀스 큐` 그룹박스 통째로), 그리고 하위 빌더 `_build_move_settings_rows` / `_build_move_button` / `_build_home_row` / `_build_place_row` / `_build_vacuum_row` / `_build_safety_rows`. 빈 픽킹·CAD 매칭 탭의 `_init_ui` 는 앞의 두 빌더를 부르는 두 줄이 전부고, 구성이 다른 표면 추적 탭(`실행 제어` 그룹)과 검증 탭(`로봇 이동 (타겟 확인)` 그룹 — 진공·픽·시퀀스 없음, 이동 버튼은 아래 `[캡처][타겟 위치 계산]` 줄)은 하위 빌더만 골라 쓴다. 믹스인 코드는 탭마다 없는 위젯이 있을 수 있음을 전제로 `_enable_if_present` 같은 getattr 가드를 쓴다.
 
-  **이 세 탭의 로봇 안전/모션 동작도, 버튼 배치·스타일도 탭별이 아니라 믹스인 한 곳에서 수정한다** — 탭에 패널 UI 코드를 다시 복붙하면 예전처럼 탭마다 배치가 어긋난다.
+  **이 탭들의 로봇 안전/모션 동작도, 버튼 배치·스타일도 탭별이 아니라 믹스인 한 곳에서 수정한다** — 탭에 패널 UI 코드를 다시 복붙하면 예전처럼 탭마다 배치가 어긋난다.
 
 **카메라 추상화 (GUI를 안 건드리고 카메라 추가):** [base_camera.py](base_camera.py)의 `BaseCamera(ABC)`가 인터페이스이고, [camera_factory.py](camera_factory.py)의 `_REGISTRY`(이름 → 모듈 경로 → 클래스명)가 `create_camera()` 호출 시점에만 해당 SDK를 지연 임포트한다 (SDK가 없어도 앱 시작이 깨지지 않음). 카메라 추가 방법: `BaseCamera` 구현 → `_REGISTRY`에 등록 → GUI 콤보에 자동 노출. 구현체: [zivid_camera.py](zivid_camera.py), [realsense_camera.py](realsense_camera.py), [percipio_camera.py](percipio_camera.py).
 

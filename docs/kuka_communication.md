@@ -502,14 +502,15 @@ def _effective_speed(self, requested):
 
 ## 7. 공통 로봇 제어 Mixin
 
-빈 픽킹 탭과 CAD 매칭 탭이 공유하는 로봇 제어 / 시퀀스 큐 / 안전 메서드 ~19개는 [robot_control_mixin.py:`RobotControlMixin`](../robot_control_mixin.py) 에 추출되어 있다. 두 탭은:
+로봇을 움직이는 탭(빈 픽킹 / CAD 매칭 / 표면 추적 / 검증)이 공유하는 로봇 제어 / 시퀀스 큐 / 안전 메서드는 [robot_control_mixin.py:`RobotControlMixin`](../robot_control_mixin.py) 에 추출되어 있다. 각 탭은:
 
 ```python
-class BinPickingTab(RobotControlMixin, QWidget): ...
-class CADMatchingTab(RobotControlMixin, QWidget): ...
+class BinPickingTab(VisionTabMixin, RobotControlMixin, QWidget): ...
+class CADMatchingTab(VisionTabMixin, RobotControlMixin, QWidget): ...
+class VerificationTab(VisionTabMixin, RobotControlMixin, QWidget, ImageViewerMixin): ...  # main.py
 ```
 
-로 Mixin 을 상속. MRO 가 `RobotControlMixin → QWidget` 순이라 Mixin 메서드가 우선 적용되고, 탭별로 다른 `_refresh_mode_display` 같은 메서드는 각 탭 클래스에 그대로 남아 있어 자연스럽게 해결된다.
+로 Mixin 을 상속. MRO(메서드 탐색 순서)가 `탭 → VisionTabMixin → RobotControlMixin → QWidget` 이라, 탭이 직접 정의한 메서드가 먼저 쓰이고 없으면 Mixin 것이 쓰인다. 그래서 탭은 다른 부분만 오버라이드한다 — 예: "선택 위치로 이동"(`_execute_move`)은 Mixin 한 벌을 공유하고, 탭은 목표를 정하는 훅 `_move_target()` / `_move_target_label()` 만 바꾼다(검증 탭은 체커보드 0번 코너 + 표면 위 여유). 모드 표시 `_refresh_mode_display` 도 Mixin 공용이다.
 
 **관절(E6AXIS) 모션 경로가 실사용된다**: Home / 놓기 위치는 관절 각도로도 티칭되어(`teach_poses.json` 의 `home_axis`/`place_axis`), 복귀 모션이 `add_move_axis()` → `robo_motion_mode=FALSE` → KRL `robo_move_AXIS()` 의 `PTP robo_E6AXIS[slot]` 로 실행된다. Cartesian FRAME 과 달리 관절 목표는 해가 하나뿐이라 A6 감김이 결정적 — 진공 호스 꼬임 방지의 핵심이다 ([bin_picking.md](bin_picking.md) "관절 좌표 티칭" 절).
 
@@ -517,7 +518,7 @@ Mixin 은 메서드뿐 아니라 **`로봇 이동 제어` / `시퀀스 큐` 패�
 
 이 구조의 이점:
 - 안전 관련 수정(예: AUT 감지 통일, e-stop 해제 동작) 이 한 곳에서 끝남
-- 두 탭의 동작과 **버튼 배치**가 **드리프트하지 않음** (이전엔 따로 수정되다 안전 동작·UI 가 어긋난 적 있음)
+- 탭들의 동작과 **버튼 배치**가 **드리프트하지 않음** (이전엔 따로 수정되다 안전 동작·UI 가 어긋난 적 있음)
 - 시퀀스 라벨 같은 작은 차이는 클래스 속성으로 파라미터화: `SEQ_OBJECT_NOUN = "객체"` (bin) / `"인스턴스"` (cad)
 
 자세한 사용 패턴은 [docs/bin_picking.md § 10.5](bin_picking.md) 참고.
@@ -529,11 +530,11 @@ Mixin 은 메서드뿐 아니라 **`로봇 이동 제어` / `시퀀스 큐` 패�
 "빈 픽킹 탭에서 객체 클릭 후 이동 버튼" 시나리오의 전체 흐름:
 
 ```
-[Python] BinPickingTab._execute_move()
+[Python] RobotControlMixin._execute_move()   ← 빈 픽킹·CAD·검증 탭 공용
     │
     ├─ self.main.robot.set_speed(speed)
-    │   ├─► write_variable("$OV_PRO", "30")
-    │   └─► write_variable("robo_vel_speed[1..6]", "30")
+    │   ├─► write_variable("$OV_PRO", "30")              # 사용자 속도 % 는 여기 한 곳만
+    │   └─► write_variable("robo_vel_speed[1..6]", 고정 기준값)   # 100% 고정, 속도 % 와 무관 (troubleshooting.md 2.2)
     │       write_variable("robo_speed_change", "TRUE")
     │
     ├─ self.main.robot.add_move_ptp(approach_x, y, z, ...)  # Approach

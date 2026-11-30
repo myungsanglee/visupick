@@ -977,7 +977,7 @@ Home / 놓기 위치는 Cartesian(`x y z a b c`)과 함께 **관절 각도(`home
 
 **측정에서 빼거나 따로 다루는 것**
 
-- **비상정지로 멈춘 시간은 뺀다.** 사이클 도중 Space 를 누르면 사이클이 일시정지되고(§7.5), 해제 후 재개를 고를 때까지 시간이 흐른다. 이건 사람이 버튼을 누르기까지의 시간이지 장비 성능이 아니다. 그래서 [robot_control_mixin.py:744](../robot_control_mixin.py#L744) `_cycle_pause` 가 멈춘 시각을 기록하고, [robot_control_mixin.py:780](../robot_control_mixin.py#L780) `_cycle_resume` 이 멈춰 있던 시간을 `_cycle_paused_secs` 에 더한다. 로봇 단계를 끝낼 때 이 값만큼 빼고, 표시에 `(정지 N초 제외)` 를 붙인다. 단, 재개 후 로봇이 다시 가속하는 시간은 실제로 걸린 시간이라 그대로 포함된다.
+- **비상정지로 멈춘 시간은 뺀다.** 사이클 도중 Space 를 누르면 사이클이 일시정지되고(§7.5), 해제 후 재개를 고를 때까지 시간이 흐른다. 이건 사람이 버튼을 누르기까지의 시간이지 장비 성능이 아니다. 그래서 [robot_control_mixin.py:770](../robot_control_mixin.py#L770) `_cycle_pause` 가 멈춘 시각을 기록하고, [robot_control_mixin.py:806](../robot_control_mixin.py#L806) `_cycle_resume` 이 멈춰 있던 시간을 `_cycle_paused_secs` 에 더한다. 로봇 단계를 끝낼 때 이 값만큼 빼고, 표시에 `(정지 N초 제외)` 를 붙인다. 단, 재개 후 로봇이 다시 가속하는 시간은 실제로 걸린 시간이라 그대로 포함된다.
 - **SAM3 모델 첫 로드가 낀 사이클은 통계에서 뺀다.** 첫 검출 때 모델 로드가 수십 초 걸리므로, 그 사이클을 평균에 넣으면 6~10회 데모의 평균이 크게 부풀려진다. 검출 직전에 모델이 아직 안 올라와 있으면 그 사이클에 warmup 표시를 하고, 기록과 표시는 하되 평균·최소·최대에서는 뺀다. warmup 사이클 하나뿐이면 뺄 수 없으므로 그대로 보여 주고 "실제보다 느리게 나옴"을 붙인다.
 - **집지 못한 사이클은 기록하지 않는다.** 마지막의 "검출 0개 → 빈 비움 완료" 확인이나 캡처 실패처럼 픽까지 가지 못한 사이클은 사이클 시간이 아니므로 버린다. 반대로 `⏹ 정지` 버튼은 "현재 사이클을 마치는 대로" 멈추므로, 그 사이클은 끝까지 갔으니 기록한다.
 
@@ -1154,15 +1154,18 @@ ROI 필터링 (bbox 중심의 3D 좌표 검사)
 
 ## 10.5. 공통 로봇 제어 Mixin
 
-빈 픽킹 탭과 CAD 매칭 탭은 거의 동일한 "로봇 이동 제어 + 시퀀스 큐 + 안전" 코드 약 400줄을 공유했었는데, 이걸 [robot_control_mixin.py:`RobotControlMixin`](../robot_control_mixin.py) 으로 추출해 두 탭이 상속한다:
+빈 픽킹 탭과 CAD 매칭 탭은 거의 동일한 "로봇 이동 제어 + 시퀀스 큐 + 안전" 코드 약 400줄을 공유했었는데, 이걸 [robot_control_mixin.py:`RobotControlMixin`](../robot_control_mixin.py) 으로 추출해 로봇을 움직이는 탭들이 상속한다 (표면 추적·검증 탭도):
 
 ```python
-class BinPickingTab(RobotControlMixin, QWidget):
+class BinPickingTab(VisionTabMixin, RobotControlMixin, QWidget):
     SEQ_OBJECT_NOUN = "객체"     # 시퀀스 라벨용 (기본값)
     ...
 
-class CADMatchingTab(RobotControlMixin, QWidget):
+class CADMatchingTab(VisionTabMixin, RobotControlMixin, QWidget):
     SEQ_OBJECT_NOUN = "인스턴스"  # CAD 매칭은 "인스턴스"라 부름
+    ...
+
+class VerificationTab(VisionTabMixin, RobotControlMixin, QWidget, ImageViewerMixin):  # main.py
     ...
 ```
 
@@ -1179,10 +1182,12 @@ class CADMatchingTab(RobotControlMixin, QWidget):
 |---|---|---|
 | `_build_move_group()` | `로봇 이동 제어` 그룹박스 **통째로** | 빈 픽킹, CAD 매칭 |
 | `_build_seq_group()` | `시퀀스 큐` 그룹박스 **통째로** | 빈 픽킹, CAD 매칭 |
-| `_build_home_row()` | `[🏠 Home으로 이동 \| 📍 Home 재설정]` 한 줄 (2:1) | 세 탭 |
+| `_build_move_settings_rows(layout)` | 방식(LIN/PTP) / 속도 / 접근·철수 / Z 최소 4행 | 빈 픽킹, CAD 매칭(위 그룹 안에서), 검증 |
+| `_build_move_button(text)` | 큰 파란 이동 버튼 `btn_move` → `_execute_move` | 빈 픽킹, CAD 매칭("선택 위치로 이동"), 검증("타겟으로 이동") |
+| `_build_home_row()` | `[🏠 Home으로 이동 \| 📍 Home 재설정]` 한 줄 (2:1) | 네 탭 |
 | `_build_place_row()` | `[📦 놓기 위치로 이동 \| 📍 놓기 위치 재설정]` 한 줄 (2:1) | 빈 픽킹, CAD 매칭 |
-| `_build_vacuum_row()` | 진공 ON/OFF/블로우 + 픽 실행 (2행) | 세 탭 |
-| `_build_safety_rows(layout)` | 큐 비우기 / 비상정지 / 비상정지 해제 | 세 탭 |
+| `_build_vacuum_row()` | 진공 ON/OFF/블로우 + 픽 실행 (2행) | 빈 픽킹, CAD 매칭, 표면 추적 |
+| `_build_safety_rows(layout)` | 큐 비우기 / 비상정지 / 비상정지 해제 | 네 탭 |
 
 덕분에 각 탭의 `_init_ui` 는 두 줄로 끝난다:
 
@@ -1204,12 +1209,23 @@ info_layout.addWidget(self._build_seq_group())
 
 **왜 표면 추적 탭은 통째로 안 쓰나:** 이 탭의 그룹은 이름부터 `실행 제어` 고, "선택 위치로 이동" 대신 `시작 / 정지` 버튼을 쓰며, 이동 방식은 LIN 고정이고 시퀀스 큐가 없다. 억지로 한 빌더에 넣으면 "이 탭에서는 이걸 숨김" 플래그만 늘어나므로, **하위 빌더(Home 행 · 진공 행 · 안전 행)만 골라 쓰고** 나머지는 자기 그룹에 직접 만든다. 대신 믹스인이 참조하는 위젯 중 이 탭에 없는 것(`use_approach`, `approach_dist`, `action_list` 등)은 숨김 더미로 채워 둔다 ([surface_tracking_tab.py](../surface_tracking_tab.py)).
 
+**검증 탭은 "선택 위치로 이동" 을 그대로 빌려 쓴다:** 계산한 체커보드 0번 코너로 로봇을 보내는 "타겟으로 이동" 버튼은 이동 함수 `_execute_move` 를 빈 픽킹·CAD 매칭과 **공유**한다. 예전에는 이 함수가 빈 픽킹·CAD 탭에 거의 같은 코드로 한 벌씩 있었고(확인창 문구만 달랐다), 검증 탭까지 복사하면 세 벌이 되므로 믹스인으로 올렸다. 탭마다 다른 것은 "어디로 가는가" 뿐이라 그 부분만 훅으로 뺐다:
+
+| 훅 | 기본 동작 | 오버라이드 |
+|---|---|---|
+| `_move_target()` | `self.target_pose` (탭이 대상을 고를 때 채움) | 검증 탭 — 콤보로 고른 자세(회전 유지 / 수직 접근)에 '표면 위 여유'를 적용 |
+| `_move_target_label()` | 없음 (확인창에 대상 줄 생략) | CAD — "CAD 매칭 인스턴스 #N", 검증 — "체커보드 0번 코너 — …" |
+| `MOVE_NO_TARGET_MSG` | "먼저 객체를 선택하세요" | 검증 — "먼저 캡처한 뒤 '타겟 위치 계산'을 누르세요" |
+
+검증 탭은 오른쪽 패널에 `이동 대상 · 표면 위 여유 → 설정 4행 → Home 행 → 큐 비우기/비상정지` 만 조립하고(진공·픽·놓기·시퀀스 큐는 체커보드 검증에 필요 없음), 이동 버튼(`_build_move_button("타겟으로 이동")`)은 아래 큰 버튼 줄 `[캡처] [타겟 위치 계산]` 오른쪽에 둔다 — 작업 순서대로 한 줄에 놓이고, 패널을 스크롤하지 않아도 항상 보인다. 원리와 '표면 위 여유' 계산은 [hand_eye_calibration.md §5.1](hand_eye_calibration.md#51-검증-탭--계산-결과를-로봇으로-확인하기).
+
 **중복 방지 플래그:** 진공 행은 원래 `픽 실행 | 흡착대기 | 놓기 위치 저장` 이 한 줄에 모여 있었다. `_build_move_group()` 은 흡착대기를 `Z 최소` 밑으로, 놓기 버튼을 `Home` 행 밑으로 옮겨 따로 만들기 때문에, 같은 위젯이 두 번 생기지 않도록 `PLACE_BUTTONS_IN_OWN_ROW` / `DWELL_SPIN_IN_OWN_ROW` 를 `True` 로 세팅한 뒤 `_build_vacuum_row()` 를 호출한다. 이 플래그가 `False` 인 표면 추적 탭은 예전처럼 한 줄에 모인 형태를 유지한다. 두 위젯이 빠진 빈 픽킹 / CAD 매칭에서는 `픽 실행` 버튼이 `stretch=1` 로 행 전체를 채운다.
 
-Mixin 안에 들어간 메서드 (19개):
+Mixin 안에 들어간 주요 메서드:
 
 - 속도: `_on_speed_changed`, `_apply_speed_now`
-- 안전: `_validate_z`, `_effective_speed`, `_is_aut_mode`, `_emergency_stop`, `_emergency_stop_release`
+- 안전: `_validate_z`, `_effective_speed`, `_is_aut_mode`, `_emergency_stop`, `_emergency_stop_release`, `_refresh_mode_display`(2초마다 `$MODE_OP` 를 읽어 모드 라벨·AUT 상한 판단)
+- 이동: `_execute_move`(선택 위치로 이동 — 훅 `_move_target` / `_move_target_label`), `_compute_approach_position`
 - Home: `_set_home_to_current`, `_move_to_home`, `_clear_motion_queue`
 - 시퀀스 큐: `_refresh_action_list`, `_enqueue_object_move`, `_enqueue_home_to_sequence`, `_remove_selected_action`, `_clear_user_queue`, `_start_sequence`, `_send_action_to_krl_queue`
 - 진공 그리퍼 / 픽 사이클: `_build_vacuum_row` (진공 ON/OFF/블로우 + 픽 실행/놓기저장/흡착대기 2행 생성), `_make_add_pick_to_seq_button` ("➕ 픽 추가" 버튼 — 탭이 시퀀스 큐 그룹에 배치), `_set_vacuum_ui`, `_vacuum_blow_ui`, `_set_place_to_current`, `_execute_pick_cycle`, `_enqueue_pick`, 단계별 실행기 `_run_cycle`/`_cycle_tick`/`_build_pick_steps`/`_expand_action_to_steps`

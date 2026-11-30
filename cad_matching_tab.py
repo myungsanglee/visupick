@@ -2197,95 +2197,14 @@ class CADMatchingTab(VisionTabMixin, RobotControlMixin, QWidget):
     # 로봇 이동
     # ---------------------------------------------------------
 
-    def _execute_move(self):
-        if not self._check_motion_allowed():
-            return
-        if self.target_pose is None:
-            QMessageBox.warning(self, "오류", "객체를 먼저 선택하세요")
-            return
-        if self.main.robot is None:
-            QMessageBox.warning(self, "오류", "로봇이 연결되지 않았습니다")
-            return
+    def _move_target_label(self):
+        """확인창에 몇 번 인스턴스로 가는지 표시.
 
-        p = self.target_pose
-        if not self._validate_z(p["z"]):
-            return
-
-        is_lin = self.move_mode_combo.currentText().startswith("LIN")
-        speed = self._effective_speed(self.speed_spin.value())
-        use_approach = self.use_approach.isChecked()
-        offset = self.approach_dist.value()
-
-        # Approach 위치 계산 (시퀀스 경로와 동일한 헬퍼 사용 → 분기 위험 제거)
-        approach_xyz = None
-        if use_approach:
-            approach_xyz = self._compute_approach_position(p, offset)
-            if not self._validate_z(approach_xyz[2]):
-                return
-
-        # 확인 다이얼로그
-        if use_approach:
-            msg = (
-                f"⚠ CAD 매칭 인스턴스 #{self.selected_idx + 1} 이동\n\n"
-                f"방식: {'LIN' if is_lin else 'PTP'}, 속도: {speed}%\n"
-                f"Approach offset: {offset}mm\n\n"
-                f"[1] Approach: ({approach_xyz[0]:.1f}, {approach_xyz[1]:.1f}, {approach_xyz[2]:.1f})\n"
-                f"[2] Target  : ({p['x']:.1f}, {p['y']:.1f}, {p['z']:.1f}) "
-                f"A={p['a']:.1f}, B={p['b']:.1f}, C={p['c']:.1f}\n"
-                f"[3] Retract : (Approach 동일)\n\n"
-                f"진행하시겠습니까?"
-            )
-        else:
-            msg = (
-                f"⚠ CAD 매칭 인스턴스 #{self.selected_idx + 1} 이동\n\n"
-                f"방식: {'LIN' if is_lin else 'PTP'}, 속도: {speed}%\n"
-                f"목표: ({p['x']:.1f}, {p['y']:.1f}, {p['z']:.1f}) "
-                f"A={p['a']:.1f}, B={p['b']:.1f}, C={p['c']:.1f}\n\n"
-                f"진행하시겠습니까?"
-            )
-
-        ret = QMessageBox.question(self, "이동 확인", msg, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if ret != QMessageBox.Yes:
-            return
-
-        try:
-            self.main.robot.set_speed(speed)
-
-            def add_motion(x, y, z, a, b, c):
-                if is_lin:
-                    return self.main.robot.add_move_lin(x, y, z, a, b, c)
-                return self.main.robot.add_move_ptp(x, y, z, a, b, c)
-
-            slots = []
-            if use_approach:
-                ax, ay, az = approach_xyz
-                s1 = add_motion(ax, ay, az, p["a"], p["b"], p["c"])
-                if s1 is None:
-                    QMessageBox.critical(self, "오류", "Approach 모션 큐 추가 실패")
-                    return
-                slots.append(s1)
-                s2 = self.main.robot.add_move_lin(p["x"], p["y"], p["z"], p["a"], p["b"], p["c"])
-                if s2 is None:
-                    QMessageBox.critical(self, "오류", "Target 모션 큐 추가 실패")
-                    return
-                slots.append(s2)
-                s3 = self.main.robot.add_move_lin(ax, ay, az, p["a"], p["b"], p["c"])
-                if s3 is None:
-                    QMessageBox.critical(self, "오류", "Retract 모션 큐 추가 실패")
-                    return
-                slots.append(s3)
-                self.main.statusBar().showMessage(f"3단계 모션 큐 추가: slots={slots}")
-            else:
-                s = add_motion(p["x"], p["y"], p["z"], p["a"], p["b"], p["c"])
-                if s is None:
-                    QMessageBox.critical(self, "오류", "큐 추가 실패")
-                    return
-                slots.append(s)
-                self.main.statusBar().showMessage(f"단일 모션 큐 추가: slot={s}")
-            logger.info(f"CAD 매칭 이동: inst={self.selected_idx}, slots={slots}, target={p}")
-        except Exception as e:
-            QMessageBox.critical(self, "오류", f"이동 명령 실패:\n{e}")
-            logger.exception("이동 실패")
+        이동 자체('선택 위치로 이동')는 RobotControlMixin._execute_move 공용이고, 목표는
+        _select_instance 가 채워 두는 self.target_pose 다."""
+        if self.selected_idx is None:
+            return None
+        return f"CAD 매칭 인스턴스 #{self.selected_idx + 1}"
 
     # ---------------------------------------------------------
     # 모드 폴링
