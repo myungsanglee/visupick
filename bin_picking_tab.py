@@ -61,6 +61,7 @@ SAM3_MODEL_DIR = os.environ.get("SAM3_MODEL_DIR", "")
 OPENING_DEBUG = os.environ.get("VISUPICK_OPENING_DEBUG", "0") == "1"
 
 from calibration import tcp_to_homogeneous
+from cycle_timer import CycleCsvLog, CycleTimer, format_cycle_report, format_phases
 from kuka_robot import normalize_robot_mode, is_auto_mode
 
 # 검출 실패 예외는 **모듈 레벨**에서 import 한다 — 함수 안에서만 import 하면
@@ -519,6 +520,13 @@ class BinPickingTab(VisionTabMixin, RobotControlMixin, QWidget):
         # 연속 픽(자동 반복) 상태
         self._auto_running = False
         self._auto_done = 0
+        # 사이클 시간 측정 (캡처/검출/판단/로봇 단계별). 이름이 _cycle_timer 가 아닌 이유:
+        # 그 이름은 RobotControlMixin 의 사이클 상태머신 QTimer 가 이미 쓴다.
+        self._auto_timing = CycleTimer()
+        # 사이클 시간 CSV — 연속 픽 1회 실행마다 파일 1개 (data/ 는 gitignore 대상)
+        self._cycle_log_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "cycle_logs")
+        self._auto_csv: Optional[CycleCsvLog] = None
+        self._auto_csv_failed = False
 
         # SAM3 실시간 검출(데모용) 상태. 실행 중에는 로봇 이동이 잠긴다.
         self._live_running = False
@@ -948,6 +956,20 @@ class BinPickingTab(VisionTabMixin, RobotControlMixin, QWidget):
         self.auto_progress_label.setStyleSheet("color: #555;")
         max_row.addWidget(self.auto_progress_label)
         auto_layout.addLayout(max_row)
+
+        # 사이클 시간 — 완료된 사이클마다 갱신. 단계별로 나눠 보여 줘야 비전과 로봇 중
+        # 어디가 병목인지 알 수 있다 (cycle_timer 모듈 설명 참고).
+        self.auto_cycle_label = QLabel("사이클 시간: 연속 픽을 시작하면 측정합니다")
+        self.auto_cycle_label.setWordWrap(True)
+        self.auto_cycle_label.setTextInteractionFlags(Qt.TextSelectableByMouse)  # 수치를 복사해 기록할 수 있게
+        self.auto_cycle_label.setStyleSheet("font-family: monospace; color: #333;")
+        self.auto_cycle_label.setToolTip(
+            "연속 픽 한 사이클(캡처 시작 → 놓고 Home 도착)에 걸린 시간.\n"
+            "캡처: 카메라 촬영 / 검출: SAM3 + 3D 위치 / 판단: 여는 방향·객체 선택·파지 자세 / 로봇: 픽→놓기→Home 이동\n"
+            "시간당 개수는 사이클 사이 대기까지 포함한 실제 경과 시간으로 계산한다.\n"
+            "비상정지로 멈춘 시간은 빼고, SAM3 모델 첫 로드가 포함된 사이클은 통계에서 뺀다."
+        )
+        auto_layout.addWidget(self.auto_cycle_label)
 
         btn_row = QHBoxLayout()
         self.btn_auto_start = QPushButton("▶ 연속 픽 시작")
@@ -1991,6 +2013,22 @@ class BinPickingTab(VisionTabMixin, RobotControlMixin, QWidget):
 
         self._auto_running = True
         self._auto_done = 0
+        self._auto_timing.reset()
+        # 실행 조건은 시작 시점 값으로 고정해 모든 줄에 함께 적는다 — 숫자만 있으면
+        # 나중에 "이게 T1 이었나 AUT 30% 였나"를 알 수 없다.
+        self._auto_csv = CycleCsvLog(
+            os.path.join(self._cycle_log_dir, f"cycle_{time.strftime('%Y%m%d_%H%M%S')}.csv"),
+            context={
+                "운전 모드": getattr(self, "_current_mode", "?"),
+                "속도(%)": speed,
+                "선택 기준": self.auto_crit_combo.currentText(),
+                "검출 텍스트": prompt,
+                "흡착 대기(s)": self.vac_dwell_spin.value(),
+                "Approach(mm)": self.approach_dist.value(),
+            },
+        )
+        self._auto_csv_failed = False
+        self.auto_cycle_label.setText("사이클 시간: 측정 중 (첫 사이클 완료 후 표시)")
         self.btn_auto_start.setEnabled(False)
         self.btn_auto_stop.setEnabled(True)
         self._auto_update_progress("시작")
@@ -2004,8 +2042,40 @@ class BinPickingTab(VisionTabMixin, RobotControlMixin, QWidget):
         self.btn_auto_stop.setEnabled(False)
         self._auto_update_progress(reason)
         if was:
-            self.main.statusBar().showMessage(f"⏹ 연속 픽 종료: {reason} (완료 {self._auto_done}회)")
-            logger.info(f"연속 픽 종료: {reason} (완료 {self._auto_done}회)")
+            st = self._auto_timing.stats()
+            timing = f", 평균 {st['mean']:.2f}s/사이클" if st else ""
+            csv_path = self._auto_csv_relpath()
+            saved = f" — 기록: {csv_path}" if csv_path else ""
+            self.main.statusBar().showMessage(f"⏹ 연속 픽 종료: {reason} (완료 {self._auto_done}회{timing}){saved}")
+            logger.info(f"연속 픽 종료: {reason} (완료 {self._auto_done}회{timing}){saved}")
+            if st:
+                logger.info("사이클 시간 요약\n" + format_cycle_report(self._auto_timing))
+
+    def _auto_write_csv(self, rec):
+        """완료된 사이클 1줄을 CSV 에 추가. 기록 실패가 픽 동작을 멈추게 해서는 안 된다
+        (로봇이 자율로 도는 중이다) — 경고만 한 번 띄우고 계속 진행한다."""
+        if self._auto_csv is None or self._auto_csv_failed:
+            return
+        try:
+            self._auto_csv.append(rec)
+        except OSError as e:
+            self._auto_csv_failed = True
+            logger.warning(f"사이클 시간 CSV 기록 실패 (연속 픽은 계속): {self._auto_csv.path}: {e}")
+            self.main.statusBar().showMessage(f"⚠ 사이클 시간 CSV 기록 실패 — 화면 표시만 계속합니다: {e}")
+
+    def _auto_csv_relpath(self) -> Optional[str]:
+        """기록된 CSV 의 앱 폴더 기준 상대 경로. 한 줄도 안 썼으면 None (파일이 없다)."""
+        if self._auto_csv is None or self._auto_csv.rows == 0:
+            return None
+        app_dir = os.path.dirname(os.path.abspath(__file__))
+        return os.path.relpath(self._auto_csv.path, app_dir)
+
+    def _auto_cycle_text(self) -> str:
+        text = format_cycle_report(self._auto_timing)
+        if self._auto_csv_failed:
+            return text + "\nCSV: 기록 실패 (로그 참고)"
+        path = self._auto_csv_relpath()
+        return text + (f"\nCSV: {path}" if path else "")
 
     def _auto_update_progress(self, state: str):
         self.auto_progress_label.setText(f"{self._auto_done}/{self.auto_max_spin.value()} · {state}")
@@ -2019,11 +2089,17 @@ class BinPickingTab(VisionTabMixin, RobotControlMixin, QWidget):
             return
 
         n = self._auto_done + 1
+        # 사이클 시간 측정 시작. 중간에 멈추면(캡처 실패·검출 없음 등) finish 를 안 부르므로
+        # 그 미완료 사이클은 기록되지 않는다 — 집지 못한 사이클은 사이클 시간이 아니다.
+        timing = self._auto_timing
+        timing.start_cycle()
+
         # ① 캡처
         self._auto_update_progress(f"{n}회차 캡처")
         self.main.statusBar().showMessage(f"[연속 픽 {n}] 캡처 중...")
         QApplication.processEvents()
         self._capture()
+        timing.mark("capture")
         if not self._auto_running:  # 캡처 중 정지 눌렀을 수 있음
             return
         if self.current_image is None:
@@ -2033,7 +2109,10 @@ class BinPickingTab(VisionTabMixin, RobotControlMixin, QWidget):
         # ② SAM3 검출  ③ 여는 방향 (grasp 회전이 열림 방향을 쓸 수 있으므로 항상 계산)
         self._auto_update_progress(f"{n}회차 검출")
         QApplication.processEvents()
+        if not (getattr(self, "_sam3", None) is not None and self._sam3.loaded):
+            timing.flag_warmup()  # 첫 모델 로드(수십 초)가 이번 검출에 포함됨 → 통계 제외
         self._detect_sam3()
+        timing.mark("detect")
         if not self._auto_running:
             return
         if not self.pick_objects:
@@ -2067,6 +2146,8 @@ class BinPickingTab(VisionTabMixin, RobotControlMixin, QWidget):
                 self._auto_stop(f"Z 안전 한계 초과 (z={z:.1f} < {self.z_min_spin.value():.1f})")
                 return
 
+        timing.mark("plan")  # 여는 방향 + 객체 선택 + 파지 자세 + Z 검사까지
+
         self._auto_update_progress(f"{n}회차 픽 실행")
         steps = self._build_pick_steps(target, offset, dwell, place, home, label=f"[{n}]")
         self._run_cycle(
@@ -2077,8 +2158,22 @@ class BinPickingTab(VisionTabMixin, RobotControlMixin, QWidget):
         )
 
     def _auto_after_pick(self):
-        """픽 사이클 완료 콜백 → 다음 사이클."""
+        """픽 사이클 완료 콜백 → 사이클 시간 기록 → 다음 사이클."""
         self._auto_done += 1
+        # 로봇 단계 종료 = 사이클 종료. 비상정지로 멈춰 있던 시간은 뺀다(_run_cycle 이 잰 값).
+        # 정지 버튼은 "현재 사이클을 마치는 대로" 멈추므로 여기까지 왔으면 완료된 사이클이다
+        # → _auto_running 확인보다 먼저 기록한다.
+        timing = self._auto_timing
+        timing.mark("robot", exclude_s=getattr(self, "_cycle_paused_secs", 0.0))
+        rec = timing.finish_cycle()
+        if rec is not None:
+            note = " [모델 로드 포함]" if rec.warmup else ""
+            if rec.paused_s > 0:
+                note += f" [정지 {rec.paused_s:.1f}s 제외]"
+            logger.info(f"[연속 픽 {rec.index}] 사이클 {rec.total:.2f}s = {format_phases(rec.phases)}{note}")
+            self._auto_write_csv(rec)
+            self.auto_cycle_label.setText(self._auto_cycle_text())
+
         if not self._auto_running:
             self._auto_stop("정지")
             return

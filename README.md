@@ -179,6 +179,7 @@ visupick/
 ├── robot_control_mixin.py       # 세 탭 공통: 로봇 이동·시퀀스 큐·안전·진공·픽 사이클·E-stop
 ├── object_detector.py           # 검출기 추상화: RFDetrDetector / Sam3Detector
 ├── opening_analysis.py          # 순수 CV: OBB + 여는 방향(이음선/밝기/격자)
+├── cycle_timer.py               # 연속 픽 사이클 시간 측정 (단계별·시간당 개수·CSV 기록)
 ├── image_view.py                # 2D 이미지 라벨 (Zoomable/Draggable/ClickPoint)
 ├── pointcloud_view.py           # 3D 포인트클라우드 뷰 (PyVista, 세 탭 공유)
 ├── calibration.py               # Hand-eye 알고리즘 + 객체 자세 계산

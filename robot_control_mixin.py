@@ -690,6 +690,10 @@ class RobotControlMixin:
         self._cycle_dwell_until = 0.0
         self._cycle_paused = False
         self._cycle_dwell_remaining = 0.0
+        # 비상정지로 일시정지돼 있던 누적 시간(초). 사이클 시간 측정에서 이 시간을
+        # 빼기 위해 기록한다 — 해제 버튼을 누르기까지 걸린 시간은 장비 성능이 아니다.
+        self._cycle_paused_secs = 0.0
+        self._cycle_pause_t0 = None
         self._cycle_done_msg = done_msg
         # 완료/중단 콜백 — 연속 픽 루프가 다음 사이클을 이어가거나 즉시 멈추는 데 쓴다.
         self._cycle_on_done = on_done
@@ -737,6 +741,7 @@ class RobotControlMixin:
         if timer is not None:
             timer.stop()
         self._cycle_paused = True
+        self._cycle_pause_t0 = time.monotonic()  # 정지 시간 측정 시작 (_cycle_resume 에서 누적)
 
         robot = self.main.robot
         # 미완료 첫 슬롯의 스텝으로 되감기 (KRL 은 인덱스 순서로 소비하므로
@@ -771,6 +776,9 @@ class RobotControlMixin:
             self._cycle_abort("로봇 미연결 — 재개 불가")
             return
         self._cycle_paused = False
+        if getattr(self, "_cycle_pause_t0", None) is not None:
+            self._cycle_paused_secs += time.monotonic() - self._cycle_pause_t0
+            self._cycle_pause_t0 = None
         if self._cycle_dwell_remaining > 0:
             self._cycle_dwell_until = time.time() + self._cycle_dwell_remaining
             self._cycle_dwell_remaining = 0.0
