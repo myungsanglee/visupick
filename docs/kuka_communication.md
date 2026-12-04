@@ -512,7 +512,7 @@ class VerificationTab(VisionTabMixin, RobotControlMixin, QWidget, ImageViewerMix
 
 로 Mixin 을 상속. MRO(메서드 탐색 순서)가 `탭 → VisionTabMixin → RobotControlMixin → QWidget` 이라, 탭이 직접 정의한 메서드가 먼저 쓰이고 없으면 Mixin 것이 쓰인다. 그래서 탭은 다른 부분만 오버라이드한다 — 예: "선택 위치로 이동"(`_execute_move`)은 Mixin 한 벌을 공유하고, 탭은 목표를 정하는 훅 `_move_target()` / `_move_target_label()` 만 바꾼다(검증 탭은 체커보드 0번 코너 + 표면 위 여유). 모드 표시 `_refresh_mode_display` 도 Mixin 공용이다.
 
-**관절(E6AXIS) 모션 경로가 실사용된다**: Home / 놓기 위치는 관절 각도로도 티칭되어(`teach_poses.json` 의 `home_axis`/`place_axis`), 복귀 모션이 `add_move_axis()` → `robo_motion_mode=FALSE` → KRL `robo_move_AXIS()` 의 `PTP robo_E6AXIS[slot]` 로 실행된다. Cartesian FRAME 과 달리 관절 목표는 해가 하나뿐이라 A6 감김이 결정적 — 진공 호스 꼬임 방지의 핵심이다 ([bin_picking.md](bin_picking.md) "관절 좌표 티칭" 절).
+**관절(E6AXIS) 모션 경로가 실사용된다**: Home / 놓기 위치는 관절 각도로도 티칭되어(`settings/teach_poses.json` 의 `home_axis`/`place_axis`), 복귀 모션이 `add_move_axis()` → `robo_motion_mode=FALSE` → KRL `robo_move_AXIS()` 의 `PTP robo_E6AXIS[slot]` 로 실행된다. Cartesian FRAME 과 달리 관절 목표는 해가 하나뿐이라 A6 감김이 결정적 — 진공 호스 꼬임 방지의 핵심이다 ([bin_picking.md](bin_picking.md) "관절 좌표 티칭" 절).
 
 Mixin 은 메서드뿐 아니라 **`로봇 이동 제어` / `시퀀스 큐` 패널의 레이아웃까지** 소유한다 (`_build_move_group()` / `_build_seq_group()`). 각 탭의 `_init_ui` 는 두 줄만 부르면 된다. 표면 추적 탭은 그룹 구성이 달라 하위 빌더(`_build_home_row` / `_build_vacuum_row` / `_build_safety_rows`)만 골라 쓴다.
 

@@ -17,3 +17,13 @@ def qapp():
 
     app = QApplication.instance() or QApplication([])
     yield app
+
+
+@pytest.fixture(autouse=True)
+def _isolated_settings(tmp_path, monkeypatch):
+    """테스트가 앱(VisuPickApp)을 띄워도 실제 settings/ 의 티칭 위치·파지 설정을
+    읽거나 덮어쓰거나 옮기지 않도록, 설정 폴더와 예전 위치를 임시 폴더로 바꾼다."""
+    import settings_paths
+
+    monkeypatch.setattr(settings_paths, "SETTINGS_DIR", tmp_path / "settings")
+    monkeypatch.setattr(settings_paths, "APP_DIR", tmp_path / "legacy")

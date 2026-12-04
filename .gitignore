@@ -50,7 +50,6 @@ Thumbs.db
 # 캘리브레이션 산출물이 다른 경로에 떨어지는 경우
 calibration_result.json
 intrinsics.json
-bin_box.json
 
 # CAD 파일: 기본은 ignore (용량/라이선스 이슈), cad_models/ 안의 것만 예외 포함
 # (사용자가 직접 모든 CAD 추적 원하면 아래 negation 라인을 더 추가/제거)
@@ -78,7 +77,12 @@ bin_box.json
 # 메모/노트 (개인용)
 NOTES.md
 TODO.md
-grasp_config.json
 
-# 티칭 위치 (Home / 놓기) — 셀마다 다른 사용자 데이터
-teach_poses.json
+# 장비(셀)별 사용자 설정 — teach_poses / grasp_config / bin_box (settings_paths.py)
+# 설명용 README.md 만 추적한다.
+/settings/*
+!/settings/README.md
+# 예전 위치(앱 폴더 맨 위) — 앱이 첫 실행 때 settings/ 로 옮기지만, 옮기기 전 사본이 올라가지 않게 유지
+/teach_poses.json
+/grasp_config.json
+/bin_box.json

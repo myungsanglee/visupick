@@ -73,6 +73,7 @@ from vision_tab_mixin import VisionTabMixin
 from image_view import DraggableImageLabel
 from pointcloud_view import PointCloudView3D
 import opening_analysis as oa
+import settings_paths
 
 logger = logging.getLogger(__name__)
 
@@ -549,9 +550,9 @@ class BinPickingTab(VisionTabMixin, RobotControlMixin, QWidget):
         #   3D 뷰는 카메라 좌표계라, 표시할 땐 8 코너를 base→cam 으로 역변환해 그린다.
         # None = 미설정. dict 구조는 _default_bin_box() 참고.
         self.bin_box = None
-        self._bin_box_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin_box.json")
+        self._bin_box_path = settings_paths.settings_path(settings_paths.BIN_BOX)  # settings/bin_box.json
         self._load_bin_box()
-        self._grasp_cfg_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "grasp_config.json")
+        self._grasp_cfg_path = settings_paths.settings_path(settings_paths.GRASP_CONFIG)  # settings/grasp_config.json
 
         # Grasp(파지) 설정 — 검출된 객체를 어떻게 잡을지 규칙. 기본값은 기존 동작
         # (3D 중심 + 표면 법선). 투명/평면 객체는 다이얼로그에서 아래로 바꾼다:

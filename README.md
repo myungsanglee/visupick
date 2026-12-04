@@ -202,7 +202,8 @@ visupick/
 │   ├── kuka_communication.md    # KUKA 통신 + KRL(진공 포함) 설계 학습 문서
 │   ├── troubleshooting.md       # 개발 중 겪은 문제·원인·해결 기록
 │   └── research_transparent_case_binpicking.md  # 투명 케이스 비전 조사 보고서
-├── data/                        # (gitignore) 사용자 캡처/세션 데이터
+├── data/                        # (gitignore) 사용자 캡처/세션 데이터 (캘리브레이션 결과 포함)
+├── settings/                    # (gitignore) 장비별 설정: 티칭 위치·Grasp·Bin Box (README.md 만 추적)
 ├── requirements.txt
 ├── .gitignore
 └── README.md

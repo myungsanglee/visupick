@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QShortcut, QKeySequence
 
+import settings_paths
 from kuka_robot import KUKARobot
 from base_camera import BaseCamera
 from camera_factory import create_camera, list_available_camera_names, get_settings_file_filter
@@ -1154,7 +1155,7 @@ class VisuPickApp(QMainWindow):
         # 완전히 결정적이 된다 — 진공 호스 꼬임 방지의 핵심 (docs/bin_picking.md 티칭 절).
         self.home_axis = None
         self.place_axis = None
-        self._teach_pose_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "teach_poses.json")
+        self._teach_pose_path = settings_paths.settings_path(settings_paths.TEACH_POSES)  # settings/teach_poses.json
         self._load_teach_poses()
 
         self._init_ui()
@@ -1430,7 +1431,7 @@ class VisuPickApp(QMainWindow):
     # 않는데 재시작마다 다시 잡아야 하는 게 번거롭고, "연결 순간의 자세"가 그대로
     # Home 이 되므로 로봇이 어디 있느냐에 따라 Home 이 매번 달라지는 문제도 있었다.
     # 그래서 Grasp 설정(grasp_config.json) · Bin Box(bin_box.json) 와 같은 방식으로
-    # teach_poses.json 에 저장해 둔다.
+    # settings/teach_poses.json 에 저장해 둔다 (settings_paths.py).
     #
     # 주의: 저장된 값은 **저장 당시의 Tool / Base 번호 기준**이다. Tool/Base 를 바꿔서
     # 재연결하면 좌표 의미가 달라지므로 Home / 놓기 위치를 다시 티칭해야 한다.

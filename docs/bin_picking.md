@@ -671,7 +671,7 @@ R_in_cam = T_calib[:3, :3].T @ T_g2b[:3, :3].T @ R_target_base
 
 > **범위는 장비마다 다르다 — 실측으로 정할 것.** 이 장비 기준으로 Home 의 TCP A 가 **−90°**, 물체는 **0~+90°** 에서 잡히는데 **A 가 +90° 를 넘는 순간 호스가 감긴다.** 그래서 상한을 **+90°** 로 뒀다. 다른 배선이면 이 값을 바꿔야 한다.
 >
-> 이 설정은 **`grasp_config.json` 에 저장**되어 재시작해도 유지된다 — 안전 설정이 기본값으로 되돌아가면 위험하기 때문이다.
+> 이 설정은 **`settings/grasp_config.json` 에 저장**되어 재시작해도 유지된다 — 안전 설정이 기본값으로 되돌아가면 위험하기 때문이다.
 
 > **트레이드오프:** 범위를 지키려면 때로 **먼 쪽으로 크게 돌아야** 한다(예: 170° → −170° 는 −340° 회전). 케이블 보호를 위한 의도된 동작이며, 회전량이 크면 선택 시 상태바에 "회전변화 N°" 경고가 함께 뜬다.
 
@@ -719,7 +719,7 @@ R_in_cam = T_calib[:3, :3].T @ T_g2b[:3, :3].T @ R_target_base
 
 ### 데이터 모델
 
-`self.bin_box` (base 좌표계, mm/deg). 카메라가 고정이라 한 번 정하면 계속 유효하므로 `bin_box.json` 에 저장·자동 로드한다(gitignore 대상).
+`self.bin_box` (base 좌표계, mm/deg). 카메라가 고정이라 한 번 정하면 계속 유효하므로 `settings/bin_box.json` 에 저장·자동 로드한다(gitignore 대상, 경로는 [settings_paths.py](../settings_paths.py)).
 
 | 필드 | 의미 |
 |---|---|
@@ -760,7 +760,7 @@ R_in_cam = T_calib[:3, :3].T @ T_g2b[:3, :3].T @ R_target_base
 
 이 투영 폴리곤의 바운딩 박스로 **`roi_2d` 를 자동 동기화**하므로, 화면에 보이는 Bin Box 와 §3.1 검출 필터의 1차 게이트 영역이 항상 일치한다.
 
-캡처하면 3D 뷰가 초기화되고 2D 도 새 이미지가 되므로 Bin Box 는 양쪽에 자동으로 다시 그려진다. **재시작 시에도** `bin_box.json` 에서 불러와 2D·3D 모두에 표시된다.
+캡처하면 3D 뷰가 초기화되고 2D 도 새 이미지가 되므로 Bin Box 는 양쪽에 자동으로 다시 그려진다. **재시작 시에도** `settings/bin_box.json` 에서 불러와 2D·3D 모두에 표시된다.
 
 > **표시에는 캘리브레이션과 캡처가 모두 필요하다.** Bin Box 는 **base 좌표계**에 저장되므로, 화면에 그리려면 base→cam 변환(= 캘리브레이션)과 픽셀 투영(= 캡처로 얻는 intrinsics)이 있어야 한다. 값 자체는 시작할 때 `bin_box.json` 에서 이미 메모리로 올라와 있지만(`_load_bin_box`), 캘리브레이션을 로드하기 전에는 그릴 수가 없다 — 재시작 직후 "Bin Box 가 사라진 것처럼" 보이는 이유가 이것이다. `_refresh_bin_box_views()` 가 **표시 성공 여부를 반환**하고, 캡처 완료 메시지에 `⚠ 저장된 Bin Box 를 표시하지 못함: 캘리브레이션을 로드하세요` 를 붙여 이유를 알린다. (예전에는 `_render_bin_box` 가 띄운 경고가 바로 뒤의 "캡처 완료" 메시지에 덮여 원인을 알 수 없었다.)
 
@@ -844,11 +844,11 @@ VisuPick 이 기억하는 티칭 위치는 두 개다 (둘 다 `main` 소유 —
 | `main.home_pose` | 픽이 끝나고 돌아갈 대기 자세 | **📍 Home 재설정** |
 | `main.place_pose` | 픽 사이클이 물체를 내려놓는 자리 | **📍 놓기 위치 재설정** |
 
-두 값은 **`teach_poses.json` 에 저장되어 앱을 껐다 켜도 유지된다** (`grasp_config.json` · `bin_box.json` 과 같은 방식, gitignore 대상). 로봇 연결 시 동작은:
+두 값은 **`settings/teach_poses.json` 에 저장되어 앱을 껐다 켜도 유지된다** (`grasp_config.json` · `bin_box.json` 과 같은 `settings/` 폴더, gitignore 대상 — [settings_paths.py](../settings_paths.py)). 로봇 연결 시 동작은:
 
 ```
 로봇 연결
- ├ teach_poses.json 에 값이 있으면 → 그 값을 그대로 사용 (현재 TCP 로 덮어쓰지 않음)
+ ├ settings/teach_poses.json 에 값이 있으면 → 그 값을 그대로 사용 (현재 TCP 로 덮어쓰지 않음)
  └ 없으면(최초 실행)              → 연결 시점의 TCP 를 Home·놓기 위치로 잡고 파일에 기록
 ```
 

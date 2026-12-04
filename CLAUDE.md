@@ -16,7 +16,7 @@ pip install -r requirements.txt
 python main.py                 # 유일한 진입점 — GUI 실행
 ```
 
-**순수 모듈에는 pytest 테스트가 있다** — `venv/bin/python -m pytest tests/ -q` (하드웨어 불필요). 대상: `calibration.py`(변환 왕복·CalibrationContext), `opening_analysis.py`(합성 OBB·격자), `cad_registration.py`(합성 장면 정합·자세 변환), `line_tracking.py`(합성 선). **순수 모듈을 수정하면 반드시 pytest 를 돌린다.** GUI/로봇/카메라 쪽은 여전히 수동 확인이다 (실제 하드웨어 또는 SDK 스텁) — 그쪽엔 CI/빌드 단계가 없다고 가정할 것.
+**순수 모듈에는 pytest 테스트가 있다** — `venv/bin/python -m pytest tests/ -q` (하드웨어 불필요). 대상: `calibration.py`(변환 왕복·CalibrationContext), `opening_analysis.py`(합성 OBB·격자), `cad_registration.py`(합성 장면 정합·자세 변환), `line_tracking.py`(합성 선), `settings_paths.py`(설정 파일 위치·예전 위치 이전). **순수 모듈을 수정하면 반드시 pytest 를 돌린다.** GUI/로봇/카메라 쪽은 여전히 수동 확인이다 (실제 하드웨어 또는 SDK 스텁) — 그쪽엔 CI/빌드 단계가 없다고 가정할 것.
 
 ## 아키텍처 — 큰 그림
 
@@ -58,7 +58,8 @@ python main.py                 # 유일한 진입점 — GUI 실행
 
 - **캘리브레이션 방식은 카메라 종류를 따라간다**: Zivid → `pointcloud`, RealSense → `pnp`, `compare`는 자동 선택. 한 경로만 하드코딩하지 말 것.
 - **좌표/단위:** 위치는 mm, 각도는 KUKA `A B C` 오일러 도(deg). 동차 변환은 4×4 numpy. 변환은 반드시 `calibration.py` 헬퍼로만 한다.
-- **사용자 세션 데이터**는 `data/session_*/pose_NNN/`에 쌓인다 (gitignore 대상). `calibration_result.json` / `intrinsics.json` / `bin_box.json` / `grasp_config.json` / `teach_poses.json`(Home·놓기 티칭 위치), `data/cycle_logs/`(연속 픽 사이클 시간 CSV)도 gitignore 대상 — 생성 산출물은 절대 커밋하지 않는다.
+- **사용자 세션 데이터**는 `data/session_*/pose_NNN/`에 쌓인다 (gitignore 대상). `calibration_result.json` / `intrinsics.json`(세션 폴더 안), `data/cycle_logs/`(연속 픽 사이클 시간 CSV)도 gitignore 대상 — 생성 산출물은 절대 커밋하지 않는다.
+- **장비(셀)별 사용자 설정**은 `settings/` 한 곳에 모은다 — `teach_poses.json`(Home·놓기 티칭 위치) / `grasp_config.json` / `bin_box.json`. 경로는 [settings_paths.py](settings_paths.py) 의 `settings_path()` 로만 얻는다 (예전 위치인 앱 폴더 맨 위에 남은 파일은 첫 실행 때 자동 이동). `settings/` 는 gitignore 대상이고 `settings/README.md` 만 추적한다. 새 설정 파일을 추가할 때도 이 모듈에 이름을 등록할 것 — 탭에서 `__file__` 기준 경로를 직접 만들지 말 것. 테스트는 `tests/conftest.py` 가 설정 폴더를 임시 폴더로 바꿔 실제 파일을 건드리지 않는다.
 - 알고리즘 심층 문서(한국어)는 [docs/](docs/)에 있다: `hand_eye_calibration.md`, `bin_picking.md`, `cad_matching.md`, `kuka_communication.md`. **알고리즘을 수정하기 전에 해당 문서를 먼저 읽는다.** 과거에 겪은 문제·원인·해결은 [docs/troubleshooting.md](docs/troubleshooting.md) 에 모여 있다 — 이상한 줄(예: KRL `WAIT SEC 0`)을 지우기 전에 먼저 확인하고, **버그·장애를 해결하면 같은 작업 안에서 사례를 추가한다**(증상→원인→진단→해결→검증→교훈, 맨 위 표에도 한 줄).
 - **문서 작성 규칙** (docs/ 학습 문서):
   - **이 분야를 처음 접하는 개발자** 기준으로 쓴다: 모든 도메인 용어(법선, 정합, PTP, descriptor…)는 첫 등장에서 정의하고, 코드가 "무엇을 하는지"만이 아니라 **왜 그렇게 작성했는지**를 설명하고, 핵심 수식은 결과만 제시하지 말고 유도하고, 개념마다 구체적인 `file:line` 코드 참조를 연결한다. 로봇/비전 배경이 전혀 없는 독자가 문서 + 코드만으로 흐름을 따라갈 수 있어야 한다.
