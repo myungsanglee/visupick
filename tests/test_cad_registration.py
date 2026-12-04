@@ -24,10 +24,15 @@ class TestMultiInstance:
         assert len(res) == 2
         for r in res:
             assert r["fitness"] > 0.9
-        # 두 인스턴스의 위치 차이가 심어 둔 오프셋과 일치해야 한다
-        t = sorted(r["transformation"][:3, 3].tolist() for r in res)
-        diff = np.array(t[1]) - np.array(t[0])
-        assert np.allclose(diff, [100.0, 50.0, 0.0], atol=3.0)
+        # 각 인스턴스의 **물체 중심**이 심어 둔 두 상자 중심과 하나씩 맞아야 한다.
+        # 변환 행렬의 이동값(T[:3, 3] = 모델 원점 = 상자 모서리)으로 비교하면 안 된다 —
+        # 상자는 Z축 180° 회전 대칭이라 돌아간 자세도 똑같이 맞는 정답인데, 그때 모서리
+        # 위치는 반대편으로 가서 이동값이 (30, 20, 0) 만큼 달라진다. 예전 테스트는 이 경우를
+        # 실패로 판정해 60회 중 1~2회 무작위로 실패했다 (RANSAC 이 어느 자세를 고를지는 무작위).
+        center = pts.mean(axis=0)
+        found = sorted((r["transformation"][:3, :3] @ center + r["transformation"][:3, 3]).tolist() for r in res)
+        expected = sorted([center.tolist(), (center + [100.0, 50.0, 0.0]).tolist()])
+        assert np.allclose(found, expected, atol=3.0)
 
     def test_empty_scene(self):
         model = box_model()

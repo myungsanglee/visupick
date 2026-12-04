@@ -305,15 +305,18 @@ def cad_match_multi_instance(
     """
     scene 안에서 model에 해당하는 객체를 여러 개 찾음.
 
-    재현성과 안정성을 위해:
-      - 글로벌 시드 고정 (매번 같은 결과)
+    안정성을 위해:
+      - 글로벌 시드 고정 (변동을 줄이지만 **완전히 같은 결과는 보장 못 함** — 아래 주석)
       - 각 인스턴스마다 RANSAC을 ransac_attempts번 시도해 best fitness 채택
         (RANSAC randomness + 윗면 대칭 모호성 보정)
 
     Returns:
         (instances, debug_log)
     """
-    # 결정적 결과를 위해 Open3D 글로벌 RNG 시드 고정
+    # Open3D 글로벌 RNG 시드 고정. 단 Open3D RANSAC 은 멀티스레드로 돌아서 시드를 고정해도
+    # 실행마다 결과가 조금씩 달라진다 (같은 장면 3회 → 첫 RANSAC fitness 목록이 매번 다름).
+    # 같은 입력 → 같은 결과가 필요하면 FGR(use_fgr=True)을 쓴다. 대칭 물체(상자·차단기 윗면)는
+    # 180° 돌아간 자세가 나올 수 있으니 결과를 비교할 땐 물체 중심으로 비교할 것 (troubleshooting 4.7).
     try:
         o3d.utility.random.seed(42)
     except AttributeError:
