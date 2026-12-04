@@ -42,7 +42,7 @@ Thumbs.db
 
 # 사용자가 수집한 캘리브레이션 / 픽킹 세션 데이터 (개별 환경, 용량 큼)
 # 저장 구조 예시는 README와 docs/ 참고
-data/
+/data/
 
 # Zivid SDK 임시 파일
 *.zdf.tmp
