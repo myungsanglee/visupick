@@ -713,13 +713,16 @@ def _evaluate_hand_eye(
     """
     Hand-eye 결과의 일관성 평가
 
-    Eye-to-Hand: target(체커보드)이 로봇 플랜지에 고정 → 모든 포즈에서 target의 base 좌표가 동일해야 함
-    Eye-in-Hand: target(체커보드)이 월드에 고정 → 모든 포즈에서 target의 base 좌표가 동일해야 함
+    "로봇에 대해 움직이지 않는 것"의 위치를 포즈마다 계산해 얼마나 흩어지는지 본다.
+    Eye-to-Hand: target(체커보드)이 그리퍼(플랜지)에 고정 → 모든 포즈에서 target의 **그리퍼 좌표**가 동일해야 함
+                 (base 좌표는 로봇이 보드를 들고 움직이므로 포즈마다 다른 게 정상)
+    Eye-in-Hand: target(체커보드)이 월드에 고정 → 모든 포즈에서 target의 **base 좌표**가 동일해야 함
 
     Returns:
         (평균 편차 mm, 각 포즈별 편차 리스트)
     """
-    target_in_base_list = []
+    # 기준 좌표계(ref)에서 본 target 원점 — Eye-to-Hand 는 그리퍼, Eye-in-Hand 는 base
+    target_in_ref_list = []
     for R_in, t_in, R_tc, t_tc in zip(R_in_list, t_in_list, R_target2cam_list, t_target2cam_list):
         T_in = np.eye(4)
         T_in[:3, :3] = R_in
@@ -740,9 +743,9 @@ def _evaluate_hand_eye(
             # 체커보드는 월드에 고정 → T_target_in_base = T_gripper2base @ T_cam2gripper @ T_target2cam
             T_target_in_ref = T_in @ T_result @ T_tc
 
-        target_in_base_list.append(T_target_in_ref[:3, 3])
+        target_in_ref_list.append(T_target_in_ref[:3, 3])
 
-    target_array = np.array(target_in_base_list)
+    target_array = np.array(target_in_ref_list)
     mean_pos = target_array.mean(axis=0)
     deviations = np.linalg.norm(target_array - mean_pos, axis=1)
     return float(deviations.mean()), deviations.tolist()

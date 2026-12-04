@@ -262,7 +262,7 @@ RF-DETR 은 학습된 클래스만 검출한다. 학습 없이 임의 객체를 
 5. **여백 비교 → 방향** — 밴드 위/아래(단축 양끝) 여백 중 **넓은 쪽으로** 단축 방향 벡터를 만든다. `confidence` = 밴드 중심이 케이스 중심에서 벗어난 정도(단축 반길이 대비).
 
 **조정값 (탭 3행, 격자 방식 선택 시만 표시):**
-- **격자 임계%** (`opening_grid_thr_spin`, 10–90, 기본 40): 4단계 밴드 임계. 밴드가 빈 여백까지 삼키면 **올리고**, 격자 일부만 잡으면 **내린다**.
+- **격자 임계%** (`opening_grid_thr_spin`, 10–90, 기본 45 — 함수를 단독 호출할 때의 인자 기본값은 `band_thr=0.4`): 4단계 밴드 임계. 밴드가 빈 여백까지 삼키면 **올리고**, 격자 일부만 잡으면 **내린다**.
 - **옆벽 크롭%** (`opening_grid_crop_spin`, 0–40, 기본 15): 2단계 좌우 크롭. 케이스 **프레임(옆벽)이 두꺼우면 키운다**. 상하 크롭 4% 는 고정.
 - (`opening_from_grid(..., band_thr, side_crop)` 인자로 전달. 침식%/에지 임계% 는 격자 방식에 안 쓰이므로 UI 에서 숨겨진다.)
 
@@ -501,7 +501,7 @@ normal_base = T_g2b[:3, :3] @ self.T_calib[:3, :3] @ normal_cam
 
 이제 베이스 좌표계의 `target_base`(어디로)와 `normal_base`(어떻게)가 있다. 이걸 로봇이 이해할 수 있는 TCP 자세 `(x, y, z, A, B, C)`로 바꿔야 한다.
 
-구현은 [calibration.py:507](../calibration.py#L507) `compute_approach_pose()`.
+구현은 [calibration.py:580](../calibration.py#L580) `compute_approach_pose()`.
 
 ### 6.1 핵심 아이디어
 
@@ -550,7 +550,7 @@ return homogeneous_to_tcp(T_new)   # → {"x", "y", "z", "a", "b", "c"}
 
 ### 6.3 엣지 케이스
 
-현재 X축이 new_z와 거의 평행한 상황에서는 위 식이 0벡터를 만든다. 그땐 Y축을 fallback으로 쓰고, 그것도 안 되면 월드 X를 쓴다 ([calibration.py:540](../calibration.py#L540)):
+현재 X축이 new_z와 거의 평행한 상황에서는 위 식이 0벡터를 만든다. 그땐 Y축을 fallback으로 쓰고, 그것도 안 되면 월드 X를 쓴다 ([calibration.py:613](../calibration.py#L613)):
 
 ```python
 if nx_norm < 1e-6:
@@ -1255,7 +1255,7 @@ Mixin 안에 들어간 주요 메서드:
 ## 12. 참고
 
 - [bin_picking_tab.py](../bin_picking_tab.py) — 빈 픽킹 탭 전체 구현
-- [calibration.py:507](../calibration.py#L507) `compute_approach_pose()` — 수직 접근 자세 계산
+- [calibration.py:580](../calibration.py#L580) `compute_approach_pose()` — 수직 접근 자세 계산
 - [zivid_camera.py](../zivid_camera.py) — Zivid 캡처 / normals / intrinsics
 - [hand_eye_calibration.md](hand_eye_calibration.md) — `T_calib`이 어떻게 만들어졌는지
 - [kuka_communication.md](kuka_communication.md) — `add_move_*` 호출이 실제 로봇까지 어떻게 전달되는지

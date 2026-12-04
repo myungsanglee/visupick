@@ -209,7 +209,7 @@ def tcp_to_homogeneous(tcp: Dict[str, float]) -> np.ndarray:
 
 ## 4. 계산 과정
 
-이제 본격적으로 데이터를 갖고 hand-eye 변환을 푸는 과정을 보자. 구현은 [calibration.py:201](../calibration.py#L201) `compute_hand_eye()`에 있다.
+이제 본격적으로 데이터를 갖고 hand-eye 변환을 푸는 과정을 보자. 구현은 [calibration.py:200](../calibration.py#L200) `compute_hand_eye()`에 있다.
 
 ### 4.1 각 포즈에서 체커보드 자세 추정 (`T_target2cam`)
 
@@ -277,7 +277,7 @@ def _fit_plane(points):
 
 이 둘 사이의 강체 변환(rigid transform: 회전 + 이동, 크기 변화 없음)을 SVD 한 번으로 푼다. 이게 곧 `T_target2cam`이다.
 
-[calibration.py:178](../calibration.py#L178):
+[calibration.py:177](../calibration.py#L177):
 
 ```python
 obj_centroid = obj_points.mean(axis=0)
@@ -298,7 +298,7 @@ t = cam_centroid - R @ obj_centroid
 이게 **Kabsch 알고리즘**이다. 점 대응이 알려진 두 집합 사이의 최적 회전을 닫힌 형태로 푸는 고전 알고리즘이다.
 
 > **3D 직접 사용 vs `solvePnP`?**  
-> `solvePnP`는 2D 픽셀과 카메라 내부 파라미터(왜곡 포함)에 의존한다. 카메라 캘리브레이션이 약간만 어긋나도 자세가 흔들린다. 반면 Zivid 같은 3D 카메라는 각 픽셀의 정확한 3D 좌표를 알려주므로 `solvePnP`를 우회하고 **3D-3D 매칭**으로 갈 수 있다. 더 직접적이고 보통 더 정밀하다. 포인트 클라우드 파일이 없을 때만 `solvePnP` fallback으로 떨어진다 ([calibration.py:275](../calibration.py#L275)).
+> `solvePnP`는 2D 픽셀과 카메라 내부 파라미터(왜곡 포함)에 의존한다. 카메라 캘리브레이션이 약간만 어긋나도 자세가 흔들린다. 반면 Zivid 같은 3D 카메라는 각 픽셀의 정확한 3D 좌표를 알려주므로 `solvePnP`를 우회하고 **3D-3D 매칭**으로 갈 수 있다. 더 직접적이고 보통 더 정밀하다. 포인트 클라우드 파일이 없을 때만 `solvePnP` fallback으로 떨어진다 ([calibration.py:294](../calibration.py#L294)).
 
 ### 4.2 OpenCV `calibrateHandEye()` 호출
 
@@ -317,7 +317,7 @@ Eye-to-Hand 모드에서는 전자를 역행렬로 뒤집어서 `T_base2gripper`
 
 그리퍼→베이스 변환을 역행렬로 뒤집어 "베이스가 그리퍼 기준으로 움직인 것"처럼 보면, Eye-to-Hand 문제가 Eye-in-Hand 와 **정확히 같은 AX=XB 꼴**이 된다. OpenCV 의 `calibrateHandEye` 가 모드 인자 없이 함수 하나만 제공하는 이유이고, 입력만 바꿔 넣으면 되는 이유다.
 
-[calibration.py:312](../calibration.py#L312):
+[calibration.py:337](../calibration.py#L337):
 
 ```python
 if mode == "eye_to_hand":
@@ -330,7 +330,7 @@ elif mode == "eye_in_hand":
 
 ### 4.3 5가지 알고리즘 모두 시도
 
-[calibration.py:403](../calibration.py#L403) `_try_all_methods()`:
+[calibration.py:466](../calibration.py#L466) `_try_all_methods()`:
 
 ```python
 methods = {
@@ -358,15 +358,15 @@ for name, method in methods.items():
 
 각 포즈에서 체커보드 위치를 계산해보고, **그 값들의 분산**이 작을수록 좋은 결과다.
 
-[calibration.py:623](../calibration.py#L623) `_evaluate_hand_eye()`:
+[calibration.py:705](../calibration.py#L705) `_evaluate_hand_eye()`:
 
 ```python
 for R_in, t_in, R_tc, t_tc in zip(...):
     T_in, T_tc = ...   # 4x4로 묶음
-    T_target_in_ref = T_in @ T_result @ T_tc
-    target_in_base_list.append(T_target_in_ref[:3, 3])
+    T_target_in_ref = T_in @ T_result @ T_tc   # Eye-to-Hand: 그리퍼 기준, Eye-in-Hand: base 기준
+    target_in_ref_list.append(T_target_in_ref[:3, 3])
 
-target_array = np.array(target_in_base_list)
+target_array = np.array(target_in_ref_list)
 mean_pos = target_array.mean(axis=0)
 deviations = np.linalg.norm(target_array - mean_pos, axis=1)
 return float(deviations.mean()), deviations.tolist()
@@ -380,7 +380,7 @@ OpenCV의 5개 알고리즘은 모두 닫힌 형태의 해법이지만, 노이�
 
 목적 함수는 4.4의 일관성 지표 자체. "각 포즈에서 계산한 체커보드 위치의 분산"을 최소화한다.
 
-[calibration.py:577](../calibration.py#L577) `_refine_hand_eye()`:
+[calibration.py:660](../calibration.py#L660) `_refine_hand_eye()`:
 
 ```python
 def residuals(params):
@@ -399,7 +399,7 @@ result = least_squares(residuals, _pack_T(T_init), method="lm", max_nfev=500)
 
 자세 중에 측정 오차가 유난히 큰 게 섞일 수 있다 (체커보드가 흔들렸거나, 거리가 너무 멀었거나, 픽셀 노이즈가 컸거나). 이런 자세를 그대로 두면 다른 좋은 자세까지 끌려간다.
 
-[calibration.py:329-383](../calibration.py#L329-L383)의 루프:
+[calibration.py:354-423](../calibration.py#L354-L423)의 루프:
 
 1. 모든 포즈로 캘리브레이션한다.
 2. 포즈별 잔차(체커보드 위치 편차)를 계산한다.
@@ -675,7 +675,7 @@ T = [ R  t ]    R: 회전 행렬 (3x3, 단위 무차원)
 
 | 방식 | 동작 |
 |---|---|
-| **`solvePnP`** | 카메라 intrinsics + 2D 코너 + model 3D를 알면 6DoF 추정 가능. 노이즈에 민감. 본 코드의 [calibration.py:275](../calibration.py#L275) fallback이 이것 |
+| **`solvePnP`** | 카메라 intrinsics + 2D 코너 + model 3D를 알면 6DoF 추정 가능. 노이즈에 민감. 본 코드의 [calibration.py:294](../calibration.py#L294) fallback이 이것 |
 | **딥러닝 6DoF pose estimation** | PVN3D, FoundationPose, FFB6D 등. GPU + 학습 데이터 필요 |
 | **스테레오 카메라** | 카메라 2개로 직접 깊이 계산 (Zivid 원리와 동일) |
 

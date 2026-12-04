@@ -795,7 +795,7 @@ class BinPickingTab(VisionTabMixin, RobotControlMixin, QWidget):
         self.opening_grid_thr_spin.setFixedWidth(60)
         self.opening_grid_thr_spin.setToolTip(
             "격자 방식 전용: 세로벽 밀도 프로파일 최댓값의 이 % 이상인 구간을 '격자 밴드'로\n"
-            "잡는다. 밴드가 빈 여백까지 삼키면 올리고, 격자 일부만 잡으면 내린다. (기본 40)"
+            "잡는다. 밴드가 빈 여백까지 삼키면 올리고, 격자 일부만 잡으면 내린다. (기본 45)"
         )
         self.opening_grid_thr_widget = self._labeled_widget("격자 임계%:", self.opening_grid_thr_spin)
         op_row.addWidget(self.opening_grid_thr_widget)
