@@ -165,6 +165,7 @@ GUI 의 캘리브레이션은 기존 방식이다. 같은 세션을 **빠진 포
 
 ```bash
 python tools/handeye_calib.py --session data/session_XXXX --method both   # 새 방식 + 기존 방식 비교
+python tools/handeye_calib.py --session data/session_XXXX --opencv-baseline   # OpenCV calibrateHandEye 단독 대비 개선 폭
 python tools/handeye_calib.py --session data/session_XXXX --final-source depth   # 결과 채택 (기존 파일은 백업)
 ```
 

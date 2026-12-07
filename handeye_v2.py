@@ -122,6 +122,7 @@ class HandEyeConfig:
     test_poses: Tuple[int, ...] = ()  # 테스트셋 포즈 번호 (pose_NNN 의 NNN)
     bootstrap: int = 300
     learning_curve: bool = False
+    opencv_baseline: bool = False  # OpenCV calibrateHandEye 단독(정밀화 없음)을 같은 LOO 로 평가 — 비교 기준선
     lc_min: int = 6
     lc_step: int = 3
     lc_reps: int = 20
@@ -703,6 +704,40 @@ def leave_one_out(
 
 
 @_single_thread
+def opencv_baseline_loo(poses: Sequence[PoseObs], source: str, cfg: HandEyeConfig, K, dist, objp, progress: Optional[Callable] = None) -> Dict:
+    """비교 기준선: OpenCV calibrateHandEye 5종을 **정밀화 없이** 그대로 쓴 결과를 v2 와 같은 LOO 로 평가.
+
+    fold 마다 나머지 포즈로 initial_candidates(4단계)만 실행 — 솔버별 X 와, 예측에 필요한 Y
+    (= chordal mean, 솔버는 Y 를 주지 않으므로)로 빠진 포즈를 2D/3D 평가한다. v2 가 이 값을
+    초기값으로 받아 정밀화하므로, 둘의 차이가 곧 "정밀화(5~6단계)로 얻은 개선" 이다.
+    source 는 보드 포즈 B_i 의 출처: pnp(solvePnP) 또는 depth(Kabsch). hybrid 는 B 가 pnp 와 같아 따로 없다.
+
+    Returns: {"solvers": {이름: {"e2d": 통계, "e3d": 통계, "n_folds": int}}, "best_2d": 이름, "best_3d": 이름}
+      best_* 는 결과를 보고 고른 최선(사후 선택) — 기준선을 유리하게 잡은 것이라 v2 와의 비교는 보수적이다.
+    """
+    per: Dict[str, List[Dict[str, np.ndarray]]] = {}
+    for i, p in enumerate(poses):
+        if progress:
+            progress(f"LOO [opencv/{source}] {i + 1}/{len(poses)} ({p.name})")
+        rest = [q for j, q in enumerate(poses) if j != i]
+        for name, X0, Y0 in initial_candidates(rest, source, cfg.mode):
+            per.setdefault(name, []).append(pose_errors(X0, Y0, p, cfg.mode, objp, K, dist))
+    solvers = {}
+    for name in SOLVERS:  # 순서 고정
+        if name in per:
+            st = pooled_stats(per[name])
+            solvers[name] = {"e2d": st["e2d"], "e3d": st["e3d"], "n_folds": len(per[name])}
+    if not solvers:
+        return {"solvers": {}, "best_2d": None, "best_3d": None}
+
+    def _best(key):
+        ok = {n: v[key]["rms"] for n, v in solvers.items() if not np.isnan(v[key]["rms"])}
+        return min(ok, key=ok.get) if ok else None
+
+    return {"solvers": solvers, "best_2d": _best("e2d"), "best_3d": _best("e3d")}
+
+
+@_single_thread
 def bootstrap(poses, source, cfg, K, dist, objp, final: Fit, sigma=(None, None), progress=None) -> Dict:
     """8단계: 포즈 복원추출 n회, 최종 해에서 단일 시작 정밀화 → X 불확도."""
     rng = np.random.default_rng(cfg.seed + 1)
@@ -1107,6 +1142,14 @@ def run(session_dir: str, cfg: HandEyeConfig, progress: Optional[Callable[[str],
             lc_rows += learning_curve(train, s, cfg, K, dist, objp, sg, say)
         out["sources"][s] = so
 
+    if cfg.opencv_baseline:
+        out["opencv_baseline"] = {}
+        for s in ("pnp", "depth"):
+            if s == "depth" and not data.has_depth:
+                continue
+            say(f"OpenCV 기준선 [{s}] (calibrateHandEye 5종, 정밀화 없음)")
+            out["opencv_baseline"][s] = opencv_baseline_loo(train, s, cfg, K, dist, objp, say)
+
     diag = {"pose_diversity": pose_diversity(train)}
     if data.has_depth:
         diag["pnp_vs_depth"] = pnp_vs_depth(train, objp)
@@ -1184,6 +1227,16 @@ def write_outputs(res: Dict, out_dir: str, extra_md: str = "") -> Dict[str, str]
                 w.writerow([s, f"{c['e2d']['rms']:.4f}", f"{c['e2d']['p95']:.4f}", f"{c['e3d']['rms']:.4f}", f"{c['e3d']['p95']:.4f}"])
         paths["cross_eval"] = str(p)
 
+    if J.get("opencv_baseline"):
+        p = od / "opencv_baseline.csv"
+        with open(p, "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f)
+            w.writerow(["board_pose_source", "solver", "loo_2d_rms_px", "loo_3d_rms_mm", "n_folds"])
+            for s, b in J["opencv_baseline"].items():
+                for name, v in b["solvers"].items():
+                    w.writerow([s, name, f"{v['e2d']['rms']:.4f}", f"{v['e3d']['rms']:.4f}", v["n_folds"]])
+        paths["opencv_baseline"] = str(p)
+
     if res["learning_curve"]:
         p = od / "learning_curve.csv"
         keys = ["source", "n", "e3d_mean", "e3d_std", "e2d_mean", "e2d_std"]
@@ -1226,6 +1279,43 @@ def write_outputs(res: Dict, out_dir: str, extra_md: str = "") -> Dict[str, str]
 
 def _f(x, nd=3):
     return "—" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.{nd}f}"
+
+
+def _pct(new: float, base: float) -> str:
+    if base is None or new is None or np.isnan(base) or np.isnan(new) or base == 0:
+        return "-"
+    return f"{(new - base) / base * 100:+.0f}%"
+
+
+def opencv_baseline_section(J: Dict) -> str:
+    """리포트의 'OpenCV 기준선 대비' 절. 같은 소스끼리, 그 소스가 맞추는 지표로 비교한다
+    (pnp ↔ 2D, depth ↔ 3D — 각 소스의 v2 는 그 지표를 줄이도록 푼다)."""
+    L = ["\n## OpenCV 기준선 대비 (같은 LOO)\n"]
+    L.append("OpenCV `calibrateHandEye` 를 정밀화 없이 그대로 쓴 결과. Y 는 솔버가 주지 않으므로 chordal mean 으로 붙였다.\n")
+    L.append("| 보드 포즈 소스 | 솔버 | LOO 2D RMS px | LOO 3D RMS mm |")
+    L.append("|---|---|---|---|")
+    for s, b in J["opencv_baseline"].items():
+        for name, v in b["solvers"].items():
+            mark = (" ★2D" if name == b["best_2d"] else "") + (" ★3D" if name == b["best_3d"] else "")
+            L.append(f"| {s} | {name}{mark} | {_f(v['e2d']['rms'])} | {_f(v['e3d']['rms'])} |")
+    L.append("\n**v2 와 비교** (기준선 = 5종 중 결과를 보고 고른 최선 → 기준선에 유리한 보수적 비교):\n")
+    L.append("| 소스 | 지표 | OpenCV 최선 | v2 | 변화 |")
+    L.append("|---|---|---|---|---|")
+    for s, key, unit in (("pnp", "e2d", "px"), ("pnp", "e3d", "mm"), ("depth", "e3d", "mm"), ("depth", "e2d", "px")):
+        b = J["opencv_baseline"].get(s)
+        lo = (J["sources"].get(s) or {}).get("loo")
+        if not b or not lo:
+            continue
+        best = b["best_2d" if key == "e2d" else "best_3d"]
+        if best is None:
+            continue
+        base = b["solvers"][best][key]["rms"]
+        new = lo[key]["rms"]
+        main = (s == "pnp" and key == "e2d") or (s == "depth" and key == "e3d")
+        name = f"**{key[1:].upper()}**" if main else key[1:].upper()
+        L.append(f"| {s} | {name} ({unit}) | {_f(base)} ({best}) | {_f(new)} | {_pct(new, base)} |")
+    L.append("\n굵은 지표가 그 소스가 직접 줄이는 지표다. hybrid 는 보드 포즈가 pnp 와 같아 기준선이 따로 없다.")
+    return "\n".join(L) + "\n"
 
 
 def render_report(J: Dict) -> str:
@@ -1275,6 +1365,9 @@ def render_report(J: Dict) -> str:
                 L.append(f"- [{s}] 중앙값+3·MAD 초과 포즈 (표시만, 제거 안 함): {', '.join(fl)}")
             if lo.get("unconverged_folds"):
                 L.append(f"- [{s}] multi-start 미수렴 fold: {', '.join(lo['unconverged_folds'])}")
+
+    if J.get("opencv_baseline"):
+        L.append(opencv_baseline_section(J))
 
     if any("test" in r for r in J["sources"].values()):
         L.append("\n## 테스트셋 (학습·선택·LOO 에 미사용)\n")

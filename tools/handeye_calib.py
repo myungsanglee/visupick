@@ -9,11 +9,15 @@ Hand-eye 캘리브레이션 CLI — 새 방식(v2)과 기존 방식(legacy) 실�
   # 기존 방식과 나란히 비교 (legacy 도 포즈를 하나씩 빼서 다시 풀고 같은 지표로 평가)
   python tools/handeye_calib.py --session data/session_20260521_110209 --method both
 
+  # OpenCV calibrateHandEye 단독(정밀화 없음)과 같은 LOO 로 비교 — "v2 로 얼마나 좋아졌나"
+  python tools/handeye_calib.py --session data/session_20260521_110209 --opencv-baseline
+
   # 결과를 보고 쓸 소스를 정했으면 calibration_result.json 에 저장 (기존 파일은 .legacy.json 백업)
   python tools/handeye_calib.py --session data/... --final-source depth
 
 출력: <세션>/handeye_v2/ 아래 result.json, loo_per_pose.csv, cross_eval.csv, report.md,
-      (--learning-curve) learning_curve.csv/png, (--method both) legacy_comparison.csv
+      (--learning-curve) learning_curve.csv/png, (--method both) legacy_comparison.csv,
+      (--opencv-baseline) opencv_baseline.csv
 --final-source 를 주지 않으면 calibration_result.json 은 건드리지 않는다.
 """
 
@@ -77,6 +81,11 @@ def _parse_args(argv=None):
     ap.add_argument("--no-loo", action="store_true")
     ap.add_argument("--bootstrap", type=int, default=300)
     ap.add_argument("--learning-curve", action="store_true")
+    ap.add_argument(
+        "--opencv-baseline",
+        action="store_true",
+        help="OpenCV calibrateHandEye 단독(정밀화 없음)을 같은 LOO 로 평가해 v2 와 비교 (opencv_baseline.csv, report.md)",
+    )
     ap.add_argument("--lc-reps", type=int, default=20)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--final-source", choices=["pnp", "depth", "hybrid"], default=None, help="calibration_result.json 에 저장할 소스")
@@ -247,9 +256,13 @@ def main(argv=None) -> int:
         test_poses=tuple(int(x) for x in a.test_poses.split(",") if x.strip()),
         bootstrap=a.bootstrap,
         learning_curve=a.learning_curve,
+        opencv_baseline=a.opencv_baseline,
         lc_reps=a.lc_reps,
         seed=a.seed,
     )
+    if a.opencv_baseline and a.no_loo:
+        print("--opencv-baseline 은 LOO 와 비교하는 기능이라 --no-loo 와 함께 쓸 수 없습니다.", file=sys.stderr)
+        return 2
     out_dir = Path(a.out) if a.out else session / "handeye_v2"
     t0 = time.time()
     _progress(f"세션 {session} — 모드 {cfg.mode}, 소스 {', '.join(cfg.sources)}, 방법 {a.method}")

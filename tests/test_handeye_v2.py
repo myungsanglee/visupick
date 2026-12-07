@@ -193,6 +193,17 @@ class TestValidation:
         assert [r["n"] for r in rows] == [6, 9]
         assert all(0 < r["e3d_mean"] < 3.0 for r in rows)  # 노이즈 1 mm → 빠진 포즈 3D 오차는 mm 수준
 
+    def test_opencv_baseline_worse_than_refined(self):
+        """기준선(정밀화 없는 calibrateHandEye)은 같은 LOO 에서 v2 보다 나빠야 한다 — 차이가 정밀화의 몫."""
+        poses, _, _ = hs.make_poses(n=12, seed=11)
+        cfg = _cfg()
+        b = hv.opencv_baseline_loo(poses, "depth", cfg, hs.K, hs.DIST, OBJP)
+        assert set(b["solvers"]) <= set(hv.SOLVERS) and b["best_3d"] in b["solvers"]
+        assert all(v["n_folds"] == 12 for v in b["solvers"].values())
+        rows = hv.leave_one_out(poses, "depth", cfg, hs.K, hs.DIST, OBJP)
+        v2 = hv.pooled_stats([r["errors"] for r in rows])["e3d"]["rms"]
+        assert v2 < b["solvers"][b["best_3d"]]["e3d"]["rms"]
+
     def test_verdict_rules(self):
         def c(a2, a3):
             return {"e2d": {"rms": a2}, "e3d": {"rms": a3}}
@@ -239,6 +250,19 @@ class TestEndToEnd:
         assert np.linalg.norm(np.array(out["transformation_matrix"])[:3, 3] - X[:3, 3]) < TOL_T_MM
         assert np.allclose(json.loads((sess / "calibration_result.legacy.json").read_text())["transformation_matrix"], np.eye(4))
         assert (sess / "handeye_v2" / "legacy_comparison.csv").exists()
+
+    def test_cli_opencv_baseline(self, tmp_path):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+        import handeye_calib
+
+        sess = tmp_path / "s"
+        hs.write_session(sess, n=8, seed=3)
+        rc = handeye_calib.main(["--session", str(sess), "--source", "depth", "--bootstrap", "0", "--opencv-baseline"])
+        assert rc == 0
+        assert (sess / "handeye_v2" / "opencv_baseline.csv").exists()
+        assert "OpenCV 기준선 대비" in (sess / "handeye_v2" / "report.md").read_text()
+        assert not (sess / "calibration_result.json").exists()  # --final-source 없으면 안 쓴다
+        assert handeye_calib.main(["--session", str(sess), "--no-loo", "--opencv-baseline"]) == 2
 
 
 # ------------------------------------------------------------------ legacy 회귀 (리팩터링 중 발견한 버그)
