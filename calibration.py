@@ -197,46 +197,27 @@ def estimate_pose_from_pointcloud(
     return R, t.reshape(3, 1), rmse
 
 
-def compute_hand_eye(
+def load_legacy_observations(
     data_dir: str,
     board_size: Tuple[int, int] = (8, 6),
     square_size: float = 25.0,
-    mode: str = "eye_to_hand",
     pose_method: str = "auto",
-    return_metric: bool = False,
-) -> Optional[np.ndarray]:
-    """
-    저장된 데이터로 hand-eye calibration 수행.
+) -> Dict:
+    """세션 폴더에서 포즈별 (로봇 포즈, 체커보드 포즈) 관측을 읽는다 — 기존(legacy) 방식.
 
-    Args:
-        data_dir: 데이터 디렉토리 (pose_001, pose_002, ... 포함)
-        board_size: 체커보드 내부 코너 수 (가로, 세로)
-        square_size: 체커보드 한 칸 크기 (mm)
-        mode: "eye_to_hand" 또는 "eye_in_hand"
-        pose_method: 체커보드 자세 추정 방식.
-            "auto"       — 포인트 클라우드 있으면 3D 직접 매칭(SVD), 없으면 solvePnP (기본)
-            "pointcloud" — 강제로 3D 직접 매칭만 사용 (포인트 클라우드 없으면 그 포즈 스킵)
-            "pnp"        — 강제로 solvePnP 만 사용 (저정밀 깊이 카메라용. RealSense 등)
-        호출자가 두 방법으로 각각 호출해 일관성 metric 비교 가능 ("compare" 모드).
+    compute_hand_eye 의 앞부분(데이터 로드 + 체커보드 자세 추정)을 그대로 떼어낸 것이다.
+    handeye_v2 의 비교 도구가 포즈를 하나씩 빼고 기존 방식을 다시 돌리는(LOO) 데 쓴다.
+
+    pose_method: "auto" | "pointcloud" | "pnp" (compute_hand_eye 설명 참고)
 
     Returns:
-        4x4 변환 행렬 (카메라↔로봇 관계) 또는 None
+        {"names": [...], "T_gripper2base": [4×4, ...], "R_target2cam": [...], "t_target2cam": [...],
+         "method_counts": {"pointcloud": n, "pnp": m}, "n_dirs": 포즈 폴더 수}
+        names 는 **실제로 관측에 들어간 포즈만**, 리스트와 같은 순서다.
     """
     data_path = Path(data_dir)
     pose_dirs = sorted(data_path.glob("pose_*"))
-
-    if len(pose_dirs) < 3:
-        logger.error(f"최소 3개의 포즈가 필요합니다 (현재: {len(pose_dirs)})")
-        return None
-
-    R_gripper2base_list = []
-    t_gripper2base_list = []
-    R_target2cam_list = []
-    t_target2cam_list = []
-
-    successful_poses = 0
-
-    method_counts = {}  # 실제 사용한 자세추정 방식 집계 (auto 리포트용)
+    obs = {"names": [], "T_gripper2base": [], "R_target2cam": [], "t_target2cam": [], "method_counts": {}, "n_dirs": len(pose_dirs)}
 
     for pose_dir in pose_dirs:
         tcp_file = pose_dir / "tcp.json"
@@ -317,21 +298,82 @@ def compute_hand_eye(
             logger.warning(f"포즈 추정 결과 없음, 스킵: {pose_dir.name}")
             continue
 
-        R_gripper2base_list.append(T_gripper2base[:3, :3])
-        t_gripper2base_list.append(T_gripper2base[:3, 3].reshape(3, 1))
-        R_target2cam_list.append(R_target2cam)
-        t_target2cam_list.append(t_target2cam)
-
-        successful_poses += 1
+        obs["names"].append(pose_dir.name)
+        obs["T_gripper2base"].append(T_gripper2base)
+        obs["R_target2cam"].append(R_target2cam)
+        obs["t_target2cam"].append(t_target2cam)
         if used_method:
-            method_counts[used_method] = method_counts.get(used_method, 0) + 1
+            obs["method_counts"][used_method] = obs["method_counts"].get(used_method, 0) + 1
         logger.info(f"포즈 로드 성공: {pose_dir.name} (자세추정: {used_method})")
 
-    logger.info(f"유효 포즈: {successful_poses}/{len(pose_dirs)}")
+    logger.info(f"유효 포즈: {len(obs['names'])}/{len(pose_dirs)}")
+    return obs
 
+
+def compute_hand_eye(
+    data_dir: str,
+    board_size: Tuple[int, int] = (8, 6),
+    square_size: float = 25.0,
+    mode: str = "eye_to_hand",
+    pose_method: str = "auto",
+    return_metric: bool = False,
+) -> Optional[np.ndarray]:
+    """
+    저장된 데이터로 hand-eye calibration 수행 (기존 방식 = legacy).
+
+    새 방식(X·Y 공동 정밀화 + LOO 검증)은 handeye_v2.py / tools/handeye_calib.py 참고.
+
+    Args:
+        data_dir: 데이터 디렉토리 (pose_001, pose_002, ... 포함)
+        board_size: 체커보드 내부 코너 수 (가로, 세로)
+        square_size: 체커보드 한 칸 크기 (mm)
+        mode: "eye_to_hand" 또는 "eye_in_hand"
+        pose_method: 체커보드 자세 추정 방식.
+            "auto"       — 포인트 클라우드 있으면 3D 직접 매칭(SVD), 없으면 solvePnP (기본)
+            "pointcloud" — 강제로 3D 직접 매칭만 사용 (포인트 클라우드 없으면 그 포즈 스킵)
+            "pnp"        — 강제로 solvePnP 만 사용 (저정밀 깊이 카메라용. RealSense 등)
+        호출자가 두 방법으로 각각 호출해 일관성 metric 비교 가능 ("compare" 모드).
+
+    Returns:
+        4x4 변환 행렬 (카메라↔로봇 관계) 또는 None
+    """
+    if len(sorted(Path(data_dir).glob("pose_*"))) < 3:
+        logger.error(f"최소 3개의 포즈가 필요합니다 (현재: {len(sorted(Path(data_dir).glob('pose_*')))})")
+        return None
+
+    obs = load_legacy_observations(data_dir, board_size, square_size, pose_method)
+    report = solve_hand_eye_legacy(obs["T_gripper2base"], obs["R_target2cam"], obs["t_target2cam"], obs["names"], mode)
+    if report is None:
+        return None
+    report["pose_method_counts"] = dict(obs["method_counts"])  # {"pointcloud": n, "pnp": m}
+    logger.info(
+        f"리포트: {report['algorithm_initial']} 1차 {report['metric_initial_raw']:.3f}→NLO {report['metric_initial']:.3f}"
+        f"→최종 {report['metric_mean']:.3f}mm, 포즈 {report['n_used']}/{report['n_total']}, 방식 {obs['method_counts']}"
+    )
+    if return_metric:
+        return report
+    return report["T"]
+
+
+def solve_hand_eye_legacy(
+    T_gripper2base_list,
+    R_target2cam_list,
+    t_target2cam_list,
+    pose_names,
+    mode: str,
+) -> Optional[Dict]:
+    """기존(legacy) 풀이: 솔버 5종 중 일관성 최선 → X 만 비선형 정밀화 → greedy outlier 제거.
+
+    compute_hand_eye 의 뒷부분을 그대로 떼어낸 것이다 (동작 동일).
+    Returns: 리포트 dict (compute_hand_eye(return_metric=True) 와 같은 키, pose_method_counts 제외) 또는 None
+    """
+    successful_poses = len(T_gripper2base_list)
     if successful_poses < 3:
         logger.error(f"유효 포즈가 3개 미만입니다 ({successful_poses}개)")
         return None
+
+    R_gripper2base_list = [T[:3, :3] for T in T_gripper2base_list]
+    t_gripper2base_list = [T[:3, 3].reshape(3, 1) for T in T_gripper2base_list]
 
     # Eye-to-Hand이면 gripper→base 역행렬 사용
     if mode == "eye_to_hand":
@@ -348,7 +390,7 @@ def compute_hand_eye(
         return None
 
     # 1차: 모든 포즈 사용
-    pose_names = [p.name for p in pose_dirs if (p / "tcp.json").exists() and (p / "image.png").exists()]
+    pose_names = list(pose_names)
     keep_idx = list(range(len(R_in_list)))
 
     # Greedy outlier 제거: 매번 최대 잔차 포즈를 제거하고 metric이 개선되는 한 반복
@@ -438,10 +480,8 @@ def compute_hand_eye(
 
     logger.info(f"=> 최종 ({best_name}): mean={best_metric:.3f}mm, 사용 포즈: {len(keep_idx)}/{len(R_in_list)}")
     logger.info(f"변환 행렬:\n{best_T}")
-    # 실제로 채택된 포즈만 반영해 방식 집계를 다시 계산하긴 어렵지만(제외 이력만 이름 기준),
-    # 전체 로드 단계의 집계를 그대로 리포트한다 — 어떤 방식으로 자세를 풀었는지 보여주는 용도.
     n_removed = len(R_in_list) - len(keep_idx)
-    report = {
+    return {
         "T": best_T,
         "metric_mean": float(best_metric),  # 최종 오차 (개선 후)
         "metric_initial": initial_metric,  # 1차 오차 (전체 포즈, NLO 후)
@@ -452,15 +492,8 @@ def compute_hand_eye(
         "n_total": len(R_in_list),
         "n_removed": n_removed,
         "removed_poses": removed_names[:n_removed],
-        "pose_method_counts": dict(method_counts),  # {"pointcloud": n, "pnp": m}
+        "used_poses": final_names,  # 최종 채택 포즈 이름
     }
-    logger.info(
-        f"리포트: {report['algorithm_initial']} 1차 {initial_raw_metric:.3f}→NLO {initial_metric:.3f}"
-        f"→최종 {best_metric:.3f}mm, 포즈 {len(keep_idx)}/{len(R_in_list)}, 방식 {method_counts}"
-    )
-    if return_metric:
-        return report
-    return best_T
 
 
 def _try_all_methods(

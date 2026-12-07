@@ -501,7 +501,7 @@ normal_base = T_g2b[:3, :3] @ self.T_calib[:3, :3] @ normal_cam
 
 이제 베이스 좌표계의 `target_base`(어디로)와 `normal_base`(어떻게)가 있다. 이걸 로봇이 이해할 수 있는 TCP 자세 `(x, y, z, A, B, C)`로 바꿔야 한다.
 
-구현은 [calibration.py:580](../calibration.py#L580) `compute_approach_pose()`.
+구현은 [calibration.py:613](../calibration.py#L613) `compute_approach_pose()`.
 
 ### 6.1 핵심 아이디어
 
@@ -550,7 +550,7 @@ return homogeneous_to_tcp(T_new)   # → {"x", "y", "z", "a", "b", "c"}
 
 ### 6.3 엣지 케이스
 
-현재 X축이 new_z와 거의 평행한 상황에서는 위 식이 0벡터를 만든다. 그땐 Y축을 fallback으로 쓰고, 그것도 안 되면 월드 X를 쓴다 ([calibration.py:613](../calibration.py#L613)):
+현재 X축이 new_z와 거의 평행한 상황에서는 위 식이 0벡터를 만든다. 그땐 Y축을 fallback으로 쓰고, 그것도 안 되면 월드 X를 쓴다 ([calibration.py:646](../calibration.py#L646)):
 
 ```python
 if nx_norm < 1e-6:
@@ -1255,7 +1255,7 @@ Mixin 안에 들어간 주요 메서드:
 ## 12. 참고
 
 - [bin_picking_tab.py](../bin_picking_tab.py) — 빈 픽킹 탭 전체 구현
-- [calibration.py:580](../calibration.py#L580) `compute_approach_pose()` — 수직 접근 자세 계산
+- [calibration.py:613](../calibration.py#L613) `compute_approach_pose()` — 수직 접근 자세 계산
 - [zivid_camera.py](../zivid_camera.py) — Zivid 캡처 / normals / intrinsics
 - [hand_eye_calibration.md](hand_eye_calibration.md) — `T_calib`이 어떻게 만들어졌는지
 - [kuka_communication.md](kuka_communication.md) — `add_move_*` 호출이 실제 로봇까지 어떻게 전달되는지

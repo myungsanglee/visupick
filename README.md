@@ -159,6 +159,17 @@ GUI가 열리면 다음 순서로 진행:
 >   - **2D 뷰**일 때: 검출 bbox·마스크·OBB·여는 방향 화살표·ROI 등 오버레이 포함
 >   - **3D 뷰**일 때: 포인트클라우드·Bin Box·Tool 좌표축 등 **현재 카메라 시점 스크린샷** (CAD 매칭의 CAD 뷰·클러스터 뷰도 동일)
 
+### 캘리브레이션 정밀 검증 (명령줄, 선택)
+
+GUI 의 캘리브레이션은 기존 방식이다. 같은 세션을 **빠진 포즈 검증(LOO)·bootstrap 불확도·pnp/depth 교차 평가**로 다시 풀어 보려면:
+
+```bash
+python tools/handeye_calib.py --session data/session_XXXX --method both   # 새 방식 + 기존 방식 비교
+python tools/handeye_calib.py --session data/session_XXXX --final-source depth   # 결과 채택 (기존 파일은 백업)
+```
+
+결과는 `data/session_XXXX/handeye_v2/report.md`. 원리는 [docs/hand_eye_calibration.md](docs/hand_eye_calibration.md) 7장.
+
 ### 단축키 (탭에 따라 다름)
 | 키 | 동작 |
 |:-:|---|
