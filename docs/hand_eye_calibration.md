@@ -764,23 +764,23 @@ p_k (보드 좌표) ──Y──▶ TCP 좌표 ──A_i──▶ base 좌표 �
 
 X 는 cam→base 라서 base→cam 으로 가려면 역행렬 X⁻¹ 을 쓴다. 보드 자세로 쓰면 B_i = X⁻¹·A_i·Y 이고, 이 식을 Y 에 대해 풀면 Y = A_i⁻¹·X·B_i — "모든 포즈에서 Y 는 같은 값이어야 한다" 가 바로 legacy 의 일관성 조건(4.4절)이다. v2 는 Y 를 **미지수로 같이 푼다**.
 
-eye-in-hand(카메라가 툴에, 보드가 작업대에)는 사슬이 p_k → base(Y = base←board) → TCP(A_i⁻¹) → 카메라(X⁻¹ = cam←TCP) 라서 P_ik = X⁻¹·A_i⁻¹·Y·p_k. 두 경우를 **M_i = A_i (eye-to-hand) / A_i⁻¹ (eye-in-hand)** 로 묶으면 식 하나 P_ik = X⁻¹·M_i·Y·p_k 로 처리된다 — [handeye_v2.py:301](../handeye_v2.py#L301) `model_M`, 예측은 [handeye_v2.py:501](../handeye_v2.py#L501) `Problem.predict`.
+eye-in-hand(카메라가 툴에, 보드가 작업대에)는 사슬이 p_k → base(Y = base←board) → TCP(A_i⁻¹) → 카메라(X⁻¹ = cam←TCP) 라서 P_ik = X⁻¹·A_i⁻¹·Y·p_k. 두 경우를 **M_i = A_i (eye-to-hand) / A_i⁻¹ (eye-in-hand)** 로 묶으면 식 하나 P_ik = X⁻¹·M_i·Y·p_k 로 처리된다 — [handeye_v2.py:306](../handeye_v2.py#L306) `model_M`, 예측은 [handeye_v2.py:506](../handeye_v2.py#L506) `Problem.predict`.
 
 ### 7.3 관측 소스 세 가지 — "무엇과 비교해서 맞출 것인가"
 
 예측 P_ik 를 실제 관측과 비교하는 방법이 셋이다. 이 차이가 각 방식의 성격을 정한다.
 
-**① pnp (2D 재투영 오차, px)** — P_ik 를 카메라 렌즈 모델로 사진 위 픽셀로 투영해 검출 코너 u_ik 와의 차이를 잰다. 핀홀 투영 x = X/Z, y = Y/Z 에 렌즈 왜곡(반경 k1·k2·k3, 접선 p1·p2)을 더하고 u = fx·x' + cx 로 픽셀이 된다 — OpenCV `projectPoints` 와 같은 식을 numpy 로 벡터화했다([handeye_v2.py:207](../handeye_v2.py#L207), 같은지 테스트로 확인). 카메라 내부 파라미터 K·dist 를 **믿는** 방식이다.
+**① pnp (2D 재투영 오차, px)** — P_ik 를 카메라 렌즈 모델로 사진 위 픽셀로 투영해 검출 코너 u_ik 와의 차이를 잰다. 핀홀 투영 x = X/Z, y = Y/Z 에 렌즈 왜곡(반경 k1·k2·k3, 접선 p1·p2)을 더하고 u = fx·x' + cx 로 픽셀이 된다 — OpenCV `projectPoints` 와 같은 식을 numpy 로 벡터화했다([handeye_v2.py:212](../handeye_v2.py#L212), 같은지 테스트로 확인). 카메라 내부 파라미터 K·dist 를 **믿는** 방식이다.
 
 **② depth (3D 점 오차, mm)** — point cloud 에서 읽은 q_ik 와 P_ik 의 차이 q_ik − P_ik 를 잰다. 3D 카메라의 **깊이 측정을 믿는** 방식이다.
-- *bilinear 보간* ([handeye_v2.py:231](../handeye_v2.py#L231)): 코너는 소수점 픽셀(예: 312.37, 205.81)에 있다. legacy 는 반올림한 픽셀 주변 7×7 평균을 썼는데, 그러면 최대 0.5 px 어긋난 곳의 값을 읽는다. v2 는 둘러싼 4픽셀을 거리 비율로 섞는다: q = (1−wx)(1−wy)·p₀₀ + wx(1−wy)·p₁₀ + (1−wx)wy·p₀₁ + wx·wy·p₁₁ (wx, wy = 소수 부분). 4픽셀 중 하나라도 NaN(깊이 측정 실패)이면 그 코너는 NaN 으로 두고 잔차에서 뺀다 — 반쪽 데이터로 섞으면 깊이 경계에서 엉뚱한 값이 나온다.
-- *depth_plane* (옵션, [handeye_v2.py:266](../handeye_v2.py#L266)): 체커보드의 흑백 경계에서는 깊이가 튀기 쉽다. 보드 영역(코너들의 볼록 껍질 안) 점들에 **RANSAC**(무작위로 3점을 골라 평면을 세우고, 그 평면에 가까운 점이 가장 많은 것을 채택하기를 반복 — 튀는 점에 끌려가지 않는다)으로 평면을 맞추고 q 를 그 평면에 수직으로 내린다. 임계 거리(`--plane-thresh`)는 카메라 노이즈에 맞춰야 한다: Zivid 1 mm 에서 인라이어 100%, RealSense 는 1 mm 로는 49% 뿐이라 4 mm 가 맞았다(7.12절).
+- *bilinear 보간* ([handeye_v2.py:236](../handeye_v2.py#L236)): 코너는 소수점 픽셀(예: 312.37, 205.81)에 있다. legacy 는 반올림한 픽셀 주변 7×7 평균을 썼는데, 그러면 최대 0.5 px 어긋난 곳의 값을 읽는다. v2 는 둘러싼 4픽셀을 거리 비율로 섞는다: q = (1−wx)(1−wy)·p₀₀ + wx(1−wy)·p₁₀ + (1−wx)wy·p₀₁ + wx·wy·p₁₁ (wx, wy = 소수 부분). 4픽셀 중 하나라도 NaN(깊이 측정 실패)이면 그 코너는 NaN 으로 두고 잔차에서 뺀다 — 반쪽 데이터로 섞으면 깊이 경계에서 엉뚱한 값이 나온다.
+- *depth_plane* (옵션, [handeye_v2.py:271](../handeye_v2.py#L271)): 체커보드의 흑백 경계에서는 깊이가 튀기 쉽다. 보드 영역(코너들의 볼록 껍질 안) 점들에 **RANSAC**(무작위로 3점을 골라 평면을 세우고, 그 평면에 가까운 점이 가장 많은 것을 채택하기를 반복 — 튀는 점에 끌려가지 않는다)으로 평면을 맞추고 q 를 그 평면에 수직으로 내린다. 임계 거리(`--plane-thresh`)는 카메라 노이즈에 맞춰야 한다: Zivid 1 mm 에서 인라이어 100%, RealSense 는 1 mm 로는 49% 뿐이라 4 mm 가 맞았다(7.12절).
 
-**③ hybrid** — ①과 ②를 함께 최소화한다. 문제는 단위가 다르다는 것: px 와 mm 를 그냥 더하면 "사과 3개 + 배 2개" 처럼 의미가 없고, 숫자가 큰 쪽이 결과를 지배한다. 그래서 각 잔차를 **그 소스의 전형적인 노이즈 크기 σ 로 나눠** "노이즈의 몇 배인가" 라는 같은 척도로 바꾼 뒤 더한다. σ 는 ①·② 를 각각 풀었을 때 남는 잔차의 성분별 RMS 로 추정한다([handeye_v2.py:976](../handeye_v2.py#L976) `estimate_sigmas`). 실측 σ: Zivid 0.77 px / 0.32 mm, RealSense 0.37 px / 1.61 mm — RealSense 깊이가 Zivid 보다 5배 시끄럽다는 게 숫자로 보인다.
+**③ hybrid** — ①과 ②를 함께 최소화한다. 문제는 단위가 다르다는 것: px 와 mm 를 그냥 더하면 "사과 3개 + 배 2개" 처럼 의미가 없고, 숫자가 큰 쪽이 결과를 지배한다. 그래서 각 잔차를 **그 소스의 전형적인 노이즈 크기 σ 로 나눠** "노이즈의 몇 배인가" 라는 같은 척도로 바꾼 뒤 더한다. σ 는 ①·② 를 각각 풀었을 때 남는 잔차의 성분별 RMS 로 추정한다([handeye_v2.py:981](../handeye_v2.py#L981) `estimate_sigmas`). 실측 σ: Zivid 0.77 px / 0.32 mm, RealSense 0.37 px / 1.61 mm — RealSense 깊이가 Zivid 보다 5배 시끄럽다는 게 숫자로 보인다.
 
 ### 7.4 사전 품질 필터 — hand-eye 결과와 무관한 기준만
 
-[handeye_v2.py:381](../handeye_v2.py#L381) `load_session`. legacy 의 greedy 와 달리 **X 를 풀기 전에, X 와 상관없는 기준으로만** 이미지를 뺀다 — 그래야 "결과가 마음에 안 드는 포즈를 버리는" 순환이 생기지 않는다.
+[handeye_v2.py:386](../handeye_v2.py#L386) `load_session`. legacy 의 greedy 와 달리 **X 를 풀기 전에, X 와 상관없는 기준으로만** 이미지를 뺀다 — 그래야 "결과가 마음에 안 드는 포즈를 버리는" 순환이 생기지 않는다.
 
 | 기준 | 기본값 | 이유 |
 |---|---|---|
@@ -792,13 +792,13 @@ eye-in-hand(카메라가 툴에, 보드가 작업대에)는 사슬이 p_k → ba
 
 ### 7.5 초기값 — OpenCV 솔버 5종
 
-[handeye_v2.py:538](../handeye_v2.py#L538) `initial_candidates`. 정밀화(7.6)는 출발점이 필요하다. 4.2절의 `cv2.calibrateHandEye` 5종(TSAI, PARK, HORAUD, ANDREFF, DANIILIDIS)으로 X 후보 5개를 만들고, 각 X 마다 Y 를 7.2절의 식 Y = M_i⁻¹·X·B_i 로 포즈마다 하나씩 구해 **평균**한다.
+[handeye_v2.py:543](../handeye_v2.py#L543) `initial_candidates`. 정밀화(7.6)는 출발점이 필요하다. 4.2절의 `cv2.calibrateHandEye` 5종(TSAI, PARK, HORAUD, ANDREFF, DANIILIDIS)으로 X 후보 5개를 만들고, 각 X 마다 Y 를 7.2절의 식 Y = M_i⁻¹·X·B_i 로 포즈마다 하나씩 구해 **평균**한다.
 
-회전행렬은 그냥 원소별로 평균하면 회전행렬이 아니게 된다(직교성이 깨짐). 그래서 **chordal mean** — 회전행렬들의 합 S 를 SVD 분해(S = U·Σ·Vᵀ)해서 U·Vᵀ 를 쓴다. 이것이 합 S 에 가장 가까운 회전행렬이다(4.1(d) Kabsch 와 같은 원리, det = −1 이면 마지막 축을 뒤집어 거울상을 막는다). 이동은 그냥 산술 평균. ANDREFF 처럼 직교가 아닌 회전을 내놓는 솔버 출력도 같은 방법으로 가장 가까운 회전으로 보정한다([handeye_v2.py:182](../handeye_v2.py#L182)).
+회전행렬은 그냥 원소별로 평균하면 회전행렬이 아니게 된다(직교성이 깨짐). 그래서 **chordal mean** — 회전행렬들의 합 S 를 SVD 분해(S = U·Σ·Vᵀ)해서 U·Vᵀ 를 쓴다. 이것이 합 S 에 가장 가까운 회전행렬이다(4.1(d) Kabsch 와 같은 원리, det = −1 이면 마지막 축을 뒤집어 거울상을 막는다). 이동은 그냥 산술 평균. ANDREFF 처럼 직교가 아닌 회전을 내놓는 솔버 출력도 같은 방법으로 가장 가까운 회전으로 보정한다([handeye_v2.py:187](../handeye_v2.py#L187)).
 
 ### 7.6 정밀화 — X 와 Y 를 함께, 튀는 값에 강하게
 
-[handeye_v2.py:527](../handeye_v2.py#L527) `Problem.refine`.
+[handeye_v2.py:532](../handeye_v2.py#L532) `Problem.refine`.
 
 - **파라미터 12개**: X 와 Y 각각 회전 3 + 이동 3. 회전은 초기 회전 R₀ 기준의 **국소 회전벡터** δ (R = R₀·exp(δ)) 로 둔다. 회전벡터는 "축 방향 × 각도" 라서 각도가 180° 근처면 표현이 뒤집히는 특이점이 있는데, 이 프로젝트의 X 는 카메라가 아래를 보므로 회전각이 **약 180°** 다. 국소 표현은 항상 0 근처에서 움직여 그 문제가 없다.
 - **`least_squares(method="trf", loss="huber")`**: 잔차 제곱합을 최소화하되, **Huber 손실**은 잔차가 f_scale 보다 작으면 제곱, 크면 선형으로 센다. 제곱은 큰 잔차를 과하게 벌하므로(10배 크면 100배 영향) 튀는 관측 하나가 해를 끌고 간다 — Huber 는 큰 잔차의 영향을 선형(10배 → 10배)으로 줄인다. f_scale 기본: 2D 1.0 px, 3D 0.5 mm, hybrid 1.345 (σ 로 나눈 무차원 잔차에 대한 표준 Huber 상수 — 노이즈가 정규분포일 때 효율 95%). K·dist 는 고정이다.
@@ -806,7 +806,7 @@ eye-in-hand(카메라가 툴에, 보드가 작업대에)는 사슬이 p_k → ba
 
 ### 7.7 Leave-one-out (LOO) — 빠진 포즈로만 채점
 
-[handeye_v2.py:671](../handeye_v2.py#L671). 포즈 i 를 **빼고** 4~6절 전체(초기값 5개 + 정밀화)를 다시 돌려 X̂, Ŷ 를 얻은 뒤, **빠진 포즈 i** 에서 예측이 얼마나 맞는지 잰다. 이걸 모든 포즈에 반복한다. 각 fold 는 i 를 본 적이 없으므로 이것이 "새 데이터에서의 정확도" 추정이다.
+[handeye_v2.py:676](../handeye_v2.py#L676). 포즈 i 를 **빼고** 4~6절 전체(초기값 5개 + 정밀화)를 다시 돌려 X̂, Ŷ 를 얻은 뒤, **빠진 포즈 i** 에서 예측이 얼마나 맞는지 잰다. 이걸 모든 포즈에 반복한다. 각 fold 는 i 를 본 적이 없으므로 이것이 "새 데이터에서의 정확도" 추정이다.
 
 - **2D 지표 (px)**: ‖projectPoints(X̂⁻¹·M_i·Ŷ·p_k) − u_ik‖
 - **3D 지표 (mm)**: ‖q_ik − X̂⁻¹·M_i·Ŷ·p_k‖. 강체 변환은 거리를 보존하므로 이 크기는 base 좌표계 오차 크기와 같다. 카메라 **광축(Z) 성분**과 **옆(XY) 성분**도 따로 낸다 — 깊이 방향 오차인지 옆 방향 오차인지 구분하려고.
@@ -818,32 +818,45 @@ eye-in-hand(카메라가 툴에, 보드가 작업대에)는 사슬이 p_k → ba
 
 - **테스트셋** (`--test-poses 3,7,12`): 지정한 포즈는 정밀화·선택·LOO 에 **전혀** 쓰지 않고, 마지막에 최종 X, Y 로 7.7과 같은 지표만 잰다. 데이터를 새로 찍기 어려울 때 쓰는 "봉인된 시험지".
 - **최종 X, Y** 는 (테스트셋을 뺀) 전체 포즈로 푼 해다. LOO fold 의 해는 평가에만 쓰고 저장하지 않는다.
-- **bootstrap** ([handeye_v2.py:741](../handeye_v2.py#L741), 기본 300회): 포즈 N개에서 **복원추출**(같은 포즈가 여러 번 뽑힐 수 있게)로 N개를 다시 뽑아 풀기를 반복한다. "포즈를 다르게 찍었다면 X 가 얼마나 달라졌을까" 를 데이터만으로 흉내 내는 방법이다. 결과의 흩어짐이 X 의 불확도 — 이동 1σ(축별·합), 회전 1σ, 95% 구간. 각 회차는 최종 해에서 출발하는 단일 정밀화라 빠르다.
+- **bootstrap** ([handeye_v2.py:746](../handeye_v2.py#L746), 기본 300회): 포즈 N개에서 **복원추출**(같은 포즈가 여러 번 뽑힐 수 있게)로 N개를 다시 뽑아 풀기를 반복한다. "포즈를 다르게 찍었다면 X 가 얼마나 달라졌을까" 를 데이터만으로 흉내 내는 방법이다. 결과의 흩어짐이 X 의 불확도 — 이동 1σ(축별·합), 회전 1σ, 95% 구간. 각 회차는 최종 해에서 출발하는 단일 정밀화라 빠르다.
 - **learning curve** (`--learning-curve`): 포즈 n개만 무작위로 골라 풀고 나머지로 평가하기를 20번 반복해 n 별 평균·표준편차를 그린다(`learning_curve.png`). 곡선이 아직 내려가고 있으면 **포즈를 더 찍으면 좋아진다**, 평평하면 포즈 수가 아니라 다른 것(카메라 정확도, 포즈 다양성)이 한계라는 뜻이다.
 
-- **OpenCV 기준선** (`--opencv-baseline`, [handeye_v2.py:707](../handeye_v2.py#L707) `opencv_baseline_loo`): "v2 의 정밀화가 실제로 얼마나 보태는가" 를 재는 비교 기준. 7.5절의 OpenCV `calibrateHandEye` 5종 결과를 **정밀화 없이 그대로** 써서, v2 와 똑같은 LOO(같은 포즈, 같은 평가 데이터)로 채점한다. 솔버는 X 만 주므로, 예측에 필요한 Y 는 7.5절과 같은 chordal mean 으로 붙인다. 보드 포즈 B_i 의 출처는 pnp(solvePnP)와 depth(Kabsch) 두 가지다 — hybrid 는 B 가 pnp 와 같아 기준선이 따로 없다.
+- **OpenCV 기준선** (`--opencv-baseline`, [handeye_v2.py:712](../handeye_v2.py#L712) `opencv_baseline_loo`): "v2 의 정밀화가 실제로 얼마나 보태는가" 를 재는 비교 기준. 7.5절의 OpenCV `calibrateHandEye` 5종 결과를 **정밀화 없이 그대로** 써서, v2 와 똑같은 LOO(같은 포즈, 같은 평가 데이터)로 채점한다. 솔버는 X 만 주므로, 예측에 필요한 Y 는 7.5절과 같은 chordal mean 으로 붙인다. 보드 포즈 B_i 의 출처는 pnp(solvePnP)와 depth(Kabsch) 두 가지다 — hybrid 는 B 가 pnp 와 같아 기준선이 따로 없다.
   - v2 는 바로 이 값들을 초기값으로 받아 정밀화하므로, **기준선과 v2 의 차이 = 정밀화(7.6절)의 몫**이다.
   - 리포트의 "v2 와 비교" 표는 5종 중 **결과를 보고 고른 최선**을 기준선으로 쓴다. 실제로는 어느 솔버가 좋을지 미리 알 수 없으므로 기준선에 유리한 선택이고, 그래서 개선 폭은 **보수적인 값**이다. (OpenCV 기본값인 TSAI 하나와 비교하면 훨씬 큰 숫자가 나오지만 — RealSense 3D 49.8 mm — 그건 과장이다.)
   - 각 소스는 자기 지표(pnp → 2D, depth → 3D)를 줄이도록 풀므로, 표에서 그 지표를 굵게 표시한다.
 
 ### 7.9 진단 — 결과를 믿어도 되는지 보는 숫자들
 
-- **포즈 다양성** ([handeye_v2.py:802](../handeye_v2.py#L802)): hand-eye 는 포즈 **사이의 움직임**에서 X 를 푼다(2.3절 AX=XB). 그래서 로봇 포즈 쌍마다 상대 회전각을 재 분포(최소/중앙/최대)와 30° 미만 쌍 비율을 낸다. 회전축 다양성은 상대 회전축 단위벡터들의 산포 행렬 고유값(합 1, 이상적이면 1/3씩)으로 본다 — 한 값이 0 에 가까우면 그 축 둘레로는 거의 안 돌린 것이고, X 의 일부가 관측되지 않는다. 포즈 10개 미만, 중앙값 30° 미만, 최소 고유값 0.05 미만이면 경고한다. **두 세션 모두 중앙값이 30° 미만(25°, 18°)** 이었다 — 다음에 데이터를 찍을 때 손목을 더 크게 돌릴 것.
-- **K 와 point cloud 정합** ([handeye_v2.py:946](../handeye_v2.py#L946)): 코너 3D 점 q 를 K·dist 로 투영하면 원래 코너 픽셀 u 에 떨어져야 한다(q 를 거기서 읽었으므로). 어긋나면 2D 모델과 point cloud 가 서로 다른 카메라를 말하고 있다는 뜻 — **Zivid 세션은 중앙값 1.9 px 어긋난다**. RealSense 는 XYZ 를 컬러 K 로 역투영해 만들기 때문에 0 이다(대신 깊이(Z)만이 2D 와 독립인 정보다).
-- **PnP vs depth 보드 포즈** ([handeye_v2.py:844](../handeye_v2.py#L844)): 같은 이미지에서 두 방법으로 구한 보드 자세의 차이(depth − pnp). 이동은 **보드 중심** 기준이다 — 보드 원점은 모서리 코너라, 회전이 조금만 달라도 지렛대처럼 이동 차이가 부풀려지기 때문.
+- **포즈 다양성** ([handeye_v2.py:807](../handeye_v2.py#L807)): hand-eye 는 포즈 **사이의 움직임**에서 X 를 푼다(2.3절 AX=XB). 그래서 로봇 포즈 쌍마다 상대 회전각을 재 분포(최소/중앙/최대)와 30° 미만 쌍 비율을 낸다. 회전축 다양성은 상대 회전축 단위벡터들의 산포 행렬 고유값(합 1, 이상적이면 1/3씩)으로 본다 — 한 값이 0 에 가까우면 그 축 둘레로는 거의 안 돌린 것이고, X 의 일부가 관측되지 않는다. 포즈 10개 미만, 중앙값 30° 미만, 최소 고유값 0.05 미만이면 경고한다. **두 세션 모두 중앙값이 30° 미만(25°, 18°)** 이었다 — 다음에 데이터를 찍을 때 손목을 더 크게 돌릴 것.
+- **K 와 point cloud 정합** ([handeye_v2.py:951](../handeye_v2.py#L951)): 코너 3D 점 q 를 K·dist 로 투영하면 원래 코너 픽셀 u 에 떨어져야 한다(q 를 거기서 읽었으므로). 어긋나면 2D 모델과 point cloud 가 서로 다른 카메라를 말하고 있다는 뜻 — **Zivid 세션은 중앙값 1.9 px 어긋난다**. RealSense 는 XYZ 를 컬러 K 로 역투영해 만들기 때문에 0 이다(대신 깊이(Z)만이 2D 와 독립인 정보다).
+- **PnP vs depth 보드 포즈** ([handeye_v2.py:849](../handeye_v2.py#L849)): 같은 이미지에서 두 방법으로 구한 보드 자세의 차이(depth − pnp). 이동은 **보드 중심** 기준이다 — 보드 원점은 모서리 코너라, 회전이 조금만 달라도 지렛대처럼 이동 차이가 부풀려지기 때문.
 - **ΔZ–Z 회귀**: 깊이에 스케일 오차 s 가 있으면(모든 깊이가 (1+s) 배) depth 로 구한 보드 중심도 (1+s) 배 멀어져 ΔZ = s·Z 가 된다. 그래서 ΔZ 를 거리 Z 에 대해 직선 a·Z + b 로 맞추면 **기울기 a = 스케일 오차**, 절편 b = 거리와 무관한 오프셋이다. 합성 데이터에 0.2% 를 넣으면 기울기 0.23±0.09% 로 잡힌다(테스트). 단 R²(직선이 설명하는 비율)가 0 에 가까우면 기울기는 의미가 약하다 — 실측 두 세션은 Z 범위가 좁아(100~200 mm) R² ≈ 0 이었다.
-- **point cloud 치수 정확도** ([handeye_v2.py:885](../handeye_v2.py#L885)): 인접 코너 3D 거리 평균 ÷ 공칭 25 mm − 1. ⚠ 이 값은 **깊이 노이즈 때문에 위로 치우친다**: 두 코너의 노이즈 차이 δ 가 있으면 거리가 √(L² + δ²) ≈ L + δ²/(2L) 로 항상 늘어난다(제곱은 음수가 안 되므로). 기대 치우침 = E[δ²]/(2L²) = 2σ²/(2L²) — RealSense(σ≈1.6 mm), L = 25 mm 면 +0.41%. 그래서 같은 행/열의 **양 끝 코너 거리**(175 mm, 125 mm)로도 잰다. 같은 노이즈에서 치우침이 (25/L)² 배, 즉 1/49·1/25 로 줄어든다. 실측 RealSense: 인접 +0.68% / 양 끝 +0.43%, Zivid: +0.10% / +0.09% — Zivid 는 두 값이 같아 노이즈 영향이 없고, RealSense 는 차이의 대부분이 노이즈다.
+- **point cloud 치수 정확도** ([handeye_v2.py:890](../handeye_v2.py#L890)): 인접 코너 3D 거리 평균 ÷ 공칭 25 mm − 1. ⚠ 이 값은 **깊이 노이즈 때문에 위로 치우친다**: 두 코너의 노이즈 차이 δ 가 있으면 거리가 √(L² + δ²) ≈ L + δ²/(2L) 로 항상 늘어난다(제곱은 음수가 안 되므로). 기대 치우침 = E[δ²]/(2L²) = 2σ²/(2L²) — RealSense(σ≈1.6 mm), L = 25 mm 면 +0.41%. 그래서 같은 행/열의 **양 끝 코너 거리**(175 mm, 125 mm)로도 잰다. 같은 노이즈에서 치우침이 (25/L)² 배, 즉 1/49·1/25 로 줄어든다. 실측 RealSense: 인접 +0.68% / 양 끝 +0.43%, Zivid: +0.10% / +0.09% — Zivid 는 두 값이 같아 노이즈 영향이 없고, RealSense 는 차이의 대부분이 노이즈다.
 - **in-sample 지표**: 학습 포즈 자신에 대한 잔차와 legacy 의 일관성 지표(같은 X 로 재계산) — legacy 숫자와 나란히 놓고 보려는 용도다. 판정에는 쓰지 않는다.
 
 ### 7.10 판정 — 데이터만으로 결론을 내릴 수 있는가
 
-[handeye_v2.py:996](../handeye_v2.py#L996) `verdict`. LOO 결과로 **[학습 소스 × 평가 지표]** 교차 표를 만든다(`cross_eval.csv`).
+[handeye_v2.py:1001](../handeye_v2.py#L1001) `verdict`. LOO 결과로 **[학습 소스 × 평가 지표]** 교차 표를 만든다(`cross_eval.csv`).
 
 - 한 소스가 2D·3D 지표 **모두** 가장 좋으면 → 그 소스를 추천.
 - pnp 는 2D 에서만, depth 는 3D 에서만 이기면 → **"2D 모델과 depth 사이에 계통 오차가 있어 보드 데이터만으로는 판정할 수 없고, 물리 검증이 필요하다."** 각 소스가 "자기 잣대" 에서만 이긴다는 건, 두 잣대(렌즈 모델 K 와 깊이 측정)가 서로 다른 세계를 말하고 있다는 뜻이다. 어느 잣대가 맞는지는 보드 데이터 안에 답이 없다 — 로봇 끝을 실제 점에 갖다 대 보는 **물리 검증**(5.1절 검증 탭)으로만 가린다.
 - 그 밖(hybrid 가 한쪽만 이기는 등) → 명확한 우위 없음, 물리 검증 권장.
+- **모든 소스의 LOO 가 상식선을 넘으면** → 위 판정을 덮어쓰고 **"결과를 쓰지 말 것, 모드부터 확인"** 으로 바꾼다([handeye_v2.py:1054](../handeye_v2.py#L1054) `check_mode_suspect`). 상식선은 LOO 3D RMS 10 mm / 2D RMS 10 px(`HandEyeConfig.sane_loo_mm/px`, CLI `--max-loo-mm/--max-loo-px`)다.
+  - **왜 10 인가**: 7.12절 실측에서 가장 나쁜 값이 RealSense 3D 4.8 mm, Zivid 2D 2.7 px 였다. 그 약 2배로 잡아 정상 데이터는 걸리지 않게 했다. 반면 모드(eye_to_hand / eye_in_hand)를 반대로 주면 모델 식 M_i = A_i 와 A_i⁻¹ 이 뒤바뀌어(7.2절) 어떤 X·Y 로도 관측을 설명할 수 없다. 그래서 오차가 수십 mm(가상 세션에서 57~90 mm)로 뛴다. 두 경우 사이에 한 자릿수 이상 간격이 있어 경계를 잡기 쉽다.
+  - **왜 "모든" 소스인가**: 한 소스만 나쁘면 그 소스의 관측 문제(예: depth 노이즈)일 수 있다. 하지만 2D 와 3D 라는 서로 독립인 관측이 함께 수십 mm 를 내면, 문제는 소스와 무관한 입력(모드, 보드 크기, `tcp.json`)에 있다.
+  - **왜 수렴 여부로는 부족한가**: 모드가 틀려도 hybrid 처럼 multi-start(7.5절)가 '수렴'으로 나올 수 있다. 여러 초기값이 **같은 틀린 답**으로 모일 수 있어서다. 수렴은 "답이 하나로 모였다"는 뜻일 뿐 "맞다"는 뜻이 아니다.
 
 최종으로 쓸 소스는 사람이 정한다: `--final-source` 를 주지 않으면 `calibration_result.json` 을 건드리지 않고 판정만 보여준다.
+
+`--final-source` 를 줘도 다음 중 하나면 **저장을 거부**하고 종료 코드 1 로 끝난다([handeye_v2.py:1070](../handeye_v2.py#L1070) `save_blockers`, [tools/handeye_calib.py:332](../tools/handeye_calib.py#L332)). 저장된 X 는 모든 탭이 로봇 목표 계산에 바로 쓰므로, 틀린 입력에서 나온 결과가 '✅ 저장' 으로 끝나면 안 되기 때문이다.
+- 그 소스의 multi-start 가 미수렴
+- 그 소스의 LOO 2D 또는 3D RMS 가 상식선 초과
+- `--no-loo` 로 LOO 를 돌리지 않아 검증할 수 없음
+
+정말 필요하면 `--force` 로 저장할 수 있다(경고를 출력한다).
+
+**모드 자동 결정의 함정**: `--mode` 를 생략하면(`auto`) 세션의 기존 `calibration_result.json` 에 적힌 mode 를 쓴다. 그런데 GUI 는 legacy 캘리브레이션을 돌려야 이 파일을 만든다. 그래서 데이터만 모은 새 세션에는 근거가 없고, 실제 설치와 무관하게 eye_to_hand 로 계산된다. 이때 CLI 는 시작할 때와 `report.md` 에 경고를 남긴다([tools/handeye_calib.py:108](../tools/handeye_calib.py#L108) `_resolve_mode`). 결과 파일의 `config.mode_origin` 에도 출처(`arg` / `file` / `default`)가 남는다. 새 세션에서는 `--mode` 를 직접 주는 게 안전하다.
 
 #### 7.10.1 최종 소스 고르는 법 — 앱이 실제로 쓰는 데이터 쪽 지표를 본다
 
@@ -898,7 +911,7 @@ python tools/handeye_calib.py --session data/session_20260521_110209 --opencv-ba
 python tools/handeye_calib.py --session data/session_20260521_110209 --final-source depth
 ```
 
-옵션: `--source pnp|depth|hybrid` (하나만), `--depth-plane --plane-thresh 4`, `--test-poses 3,7`, `--bootstrap N`, `--learning-curve`, `--opencv-baseline` (LOO 가 필요해 `--no-loo` 와 같이 못 씀), `--mode eye_to_hand|eye_in_hand` (기본은 기존 결과 파일의 mode), `--board 8x6 --square 25`.
+옵션: `--source pnp|depth|hybrid` (하나만), `--depth-plane --plane-thresh 4`, `--test-poses 3,7`, `--bootstrap N`, `--learning-curve`, `--opencv-baseline` (LOO 가 필요해 `--no-loo` 와 같이 못 씀), `--mode eye_to_hand|eye_in_hand` (기본은 기존 결과 파일의 mode, 없으면 eye_to_hand + 경고 — 7.10절), `--board 8x6 --square 25`, `--max-loo-mm 10 --max-loo-px 10` (상식선), `--force` (저장 거부를 무시하고 저장 — 7.10절).
 
 출력 (`<세션>/handeye_v2/`): `result.json`(소스별 X, Y 4×4, 선택된 초기 솔버, 수렴 여부, in-sample, LOO 통계, bootstrap, 제외 이미지, 진단), `loo_per_pose.csv`, `cross_eval.csv`, `report.md`, `--method both` 면 `legacy_comparison.csv`, `--learning-curve` 면 `learning_curve.csv/png`, `--opencv-baseline` 이면 `opencv_baseline.csv`(소스×솔버별 LOO 2D/3D) + `report.md` 의 "OpenCV 기준선 대비" 절.
 

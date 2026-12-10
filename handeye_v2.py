@@ -123,6 +123,11 @@ class HandEyeConfig:
     bootstrap: int = 300
     learning_curve: bool = False
     opencv_baseline: bool = False  # OpenCV calibrateHandEye 단독(정밀화 없음)을 같은 LOO 로 평가 — 비교 기준선
+    # 상식선 — LOO RMS 가 이보다 크면 "결과가 정밀하지 않다"가 아니라 "입력이 틀렸다"(모드·보드 크기·포즈 파일)로 본다.
+    # 실측 최악값(RealSense 3D 4.8 mm, Zivid 2D 2.7 px — 문서 7.12절)의 약 2배, 모드가 틀린 경우(~60 mm)보다 한참 작게 잡았다.
+    # 넘으면 판정에 입력 확인 안내를 붙이고(verdict), --final-source 저장을 거부한다(save_blockers).
+    sane_loo_mm: float = 10.0
+    sane_loo_px: float = 10.0
     lc_min: int = 6
     lc_step: int = 3
     lc_reps: int = 20
@@ -1023,6 +1028,61 @@ def verdict(cross: Dict[str, Dict]) -> Dict:
     }
 
 
+def loo_sanity(loo: Optional[Dict], cfg: HandEyeConfig) -> List[str]:
+    """LOO 통계가 상식선(cfg.sane_loo_mm / sane_loo_px)을 넘는 항목을 문장으로. 빈 목록 = 정상.
+
+    NaN(예: depth 가 없는 세션의 3D) 은 판단하지 않는다."""
+    if not loo:
+        return []
+    out = []
+    e3, e2 = loo["e3d"]["rms"], loo["e2d"]["rms"]
+    if not math.isnan(e3) and e3 > cfg.sane_loo_mm:
+        out.append(f"LOO 3D RMS {e3:.2f} mm > {cfg.sane_loo_mm:g} mm")
+    if not math.isnan(e2) and e2 > cfg.sane_loo_px:
+        out.append(f"LOO 2D RMS {e2:.2f} px > {cfg.sane_loo_px:g} px")
+    return out
+
+
+def mode_hint(cfg: HandEyeConfig) -> str:
+    other = "eye_in_hand" if cfg.mode == "eye_to_hand" else "eye_to_hand"
+    return (
+        f"모드(지금 {cfg.mode})가 실제 설치와 맞는지 먼저 확인할 것 — `--mode {other}` 로 다시 실행해 비교. "
+        "모드가 맞다면 보드 크기(--board/--square)와 포즈 파일(tcp.json)을 확인"
+    )
+
+
+def check_mode_suspect(J: Dict, cfg: HandEyeConfig) -> None:
+    """모든 소스의 LOO 가 상식선을 넘으면 판정을 '입력 확인'으로 바꾼다 (J 를 제자리 수정).
+
+    한 소스만 나쁘면 그 소스 문제일 수 있지만, 셋 다 수십 mm 면 소스와 무관한 입력(대개 모드)이 틀린 것이다.
+    모드가 틀려도 hybrid 처럼 multi-start 는 '수렴'으로 나올 수 있어 수렴 여부만으로는 못 잡는다."""
+    if "verdict" not in J:
+        return
+    bad = {s: loo_sanity(r.get("loo"), cfg) for s, r in J["sources"].items() if r.get("loo")}
+    if not bad or not all(bad.values()):
+        return
+    v = J["verdict"]
+    v["recommend"] = None
+    v["mode_suspect"] = True
+    v["text"] = f"⚠ 모든 소스의 LOO 오차가 상식선을 넘는다 (정상 데이터는 수 mm 이내) → 결과를 쓰지 말 것. {mode_hint(cfg)}. (원래 판정: {v['text']})"
+
+
+def save_blockers(J: Dict, source: str, cfg: HandEyeConfig) -> List[str]:
+    """source 의 결과를 calibration_result.json 에 저장하면 안 되는 이유들. 빈 목록 = 저장해도 됨.
+
+    저장된 X 는 모든 탭이 로봇 목표 계산에 바로 쓰므로, 틀린 입력으로 나온 결과가 '✅ 저장' 으로 끝나면 안 된다."""
+    r = J["sources"][source]
+    out = []
+    ms = r["multistart"]
+    if not ms["converged"]:
+        out.append(f"multi-start 미수렴 (초기값에 따라 X 가 {ms['max_dt_mm']:.1f} mm / {ms['max_dr_deg']:.2f}° 달라짐)")
+    if not r.get("loo"):
+        out.append("LOO 를 돌리지 않아 결과를 검증할 수 없음 (--no-loo)")
+    else:
+        out += loo_sanity(r["loo"], cfg)
+    return out
+
+
 # ============================================================
 # 전체 실행
 # ============================================================
@@ -1166,6 +1226,7 @@ def run(session_dir: str, cfg: HandEyeConfig, progress: Optional[Callable[[str],
     if cross:
         out["cross_eval"] = cross
         out["verdict"] = verdict(cross) if len(cross) > 1 else {"recommend": list(cross)[0], "text": "소스가 하나뿐 — 비교 없음"}
+        check_mode_suspect(out, cfg)
     return {"json": out, "fits": fits, "per_pose_rows": per_pose_rows, "learning_curve": lc_rows, "data": data}
 
 

@@ -91,6 +91,16 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
+#### Ubuntu 22.04 (예: Apple Silicon Mac 의 UTM ARM64 VM) 에서 설치할 때
+24.04 데스크톱에는 기본으로 있지만 22.04 에는 없는 시스템 패키지 두 개를 먼저 설치한다:
+```bash
+sudo apt install python3.10-venv libxcb-cursor0
+```
+- `python3.10-venv` 가 없으면 `python3 -m venv venv` 가 ensurepip 오류로 실패한다.
+- `libxcb-cursor0` 가 없으면 Qt 6.5+ 의 xcb 플러그인이 로드되지 않아(`xcb-cursor0 or libxcb-cursor0 is needed`) 창이 뜨지 않는다.
+- ARM64(aarch64) 에서도 requirements.txt 의 패키지(PySide6·open3d·vtk·opencv-contrib·pyrealsense2)는 모두 휠로 설치된다. 단 `zivid` 는 휠이 없고 Zivid SDK(OS 패키지)가 있어야 빌드되므로, Zivid 카메라를 쓰지 않으면 requirements.txt 에서 빼고 설치한다 — 앱은 SDK 없이도 정상 시작한다.
+- ROS 2 를 `~/.bashrc` 에서 source 한 셸에서는 ROS 의 pytest 플러그인(`launch_testing`)이 끼어들어 테스트가 `No module named 'yaml'` 로 깨진다. 테스트는 `PYTHONPATH= venv/bin/python -m pytest tests/ -q` 처럼 PYTHONPATH 를 비우고 돌린다 (앱 실행에는 영향 없음).
+
 ### 카메라 SDK (사용하는 것만)
 
 **Zivid 사용 시:**

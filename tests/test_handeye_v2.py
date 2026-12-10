@@ -264,6 +264,97 @@ class TestEndToEnd:
         assert not (sess / "calibration_result.json").exists()  # --final-source 없으면 안 쓴다
         assert handeye_calib.main(["--session", str(sess), "--no-loo", "--opencv-baseline"]) == 2
 
+    def test_cli_wrong_mode_refuses_save(self, tmp_path, capsys):
+        """eye_in_hand 세션인데 mode 근거(calibration_result.json)가 없으면 auto 가 eye_to_hand 로 떨어진다.
+        그때 (1) 경고를 띄우고 (2) 판정이 '모드 확인' 이 되고 (3) --final-source 저장을 거부해야 한다.
+        예전에는 LOO 가 ~60 mm 인 결과를 '✅ 저장' 했다. --force 로만 저장되고, 모드를 맞게 주면 정상 저장."""
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+        import handeye_calib
+
+        sess = tmp_path / "s"
+        X, _, _ = hs.write_session(sess, n=8, mode="eye_in_hand", seed=1)
+        base = ["--session", str(sess), "--source", "depth", "--bootstrap", "0", "--final-source", "depth"]
+
+        assert handeye_calib.main(base) == 1
+        err = capsys.readouterr().err
+        assert "기본값 eye_to_hand" in err and "저장하지 않았습니다" in err and "--mode eye_in_hand" in err
+        assert not (sess / "calibration_result.json").exists()
+        J = json.loads((sess / "handeye_v2" / "result.json").read_text())
+        assert J["verdict"]["mode_suspect"] and J["verdict"]["recommend"] is None
+        assert J["config"]["mode_origin"] == "default"
+        assert "기본값 eye_to_hand" in (sess / "handeye_v2" / "report.md").read_text()
+
+        assert handeye_calib.main(base + ["--force"]) == 0
+        assert (sess / "calibration_result.json").exists()
+        (sess / "calibration_result.json").unlink()
+
+        assert handeye_calib.main(base + ["--mode", "eye_in_hand"]) == 0
+        out = json.loads((sess / "calibration_result.json").read_text())
+        assert out["mode"] == "eye_in_hand"
+        assert np.linalg.norm(np.array(out["transformation_matrix"])[:3, 3] - X[:3, 3]) < TOL_T_MM
+        J = json.loads((sess / "handeye_v2" / "result.json").read_text())
+        assert "mode_suspect" not in J["verdict"] and J["config"]["mode_origin"] == "arg"
+
+    def test_cli_no_loo_refuses_save(self, tmp_path):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+        import handeye_calib
+
+        sess = tmp_path / "s"
+        hs.write_session(sess, n=8, seed=3)
+        base = ["--session", str(sess), "--mode", "eye_to_hand", "--source", "depth", "--bootstrap", "0", "--no-loo", "--final-source", "depth"]
+        assert handeye_calib.main(base) == 1
+        assert not (sess / "calibration_result.json").exists()
+        assert handeye_calib.main(base + ["--force"]) == 0
+        assert (sess / "calibration_result.json").exists()
+
+
+# ------------------------------------------------------------------ 상식선 검사 (save_blockers / check_mode_suspect)
+
+
+def _fake_J(loo_by_src, converged=True):
+    """save_blockers / check_mode_suspect 가 읽는 키만 채운 가짜 결과."""
+    srcs = {}
+    for s, (e2, e3) in loo_by_src.items():
+        r = {"multistart": {"converged": converged, "max_dt_mm": 0.0 if converged else 700.0, "max_dr_deg": 0.0 if converged else 150.0}}
+        if e2 is not None:
+            r["loo"] = {"e2d": {"rms": e2}, "e3d": {"rms": e3}}
+        srcs[s] = r
+    return {"sources": srcs, "verdict": {"recommend": "depth", "text": "원래 판정"}}
+
+
+class TestSanity:
+    def test_normal_values_pass(self):
+        # 실측 최악값(RealSense v2-pnp 3D 4.38 mm, Zivid legacy 2D 2.7 px)도 통과해야 한다
+        J = _fake_J({"pnp": (0.56, 4.38), "depth": (2.7, 2.87)})
+        cfg = _cfg()
+        hv.check_mode_suspect(J, cfg)
+        assert J["verdict"]["recommend"] == "depth" and "mode_suspect" not in J["verdict"]
+        assert hv.save_blockers(J, "pnp", cfg) == [] and hv.save_blockers(J, "depth", cfg) == []
+
+    def test_all_sources_bad_marks_mode_suspect(self):
+        J = _fake_J({"pnp": (98.0, 60.0), "depth": (98.0, 57.0)})
+        hv.check_mode_suspect(J, _cfg())
+        v = J["verdict"]
+        assert v["mode_suspect"] and v["recommend"] is None
+        assert "--mode eye_in_hand" in v["text"] and "원래 판정" in v["text"]
+
+    def test_one_bad_source_is_not_mode_suspect(self):
+        J = _fake_J({"pnp": (1.0, 0.6), "depth": (1.2, 25.0)})
+        hv.check_mode_suspect(J, _cfg())
+        assert "mode_suspect" not in J["verdict"]
+        assert hv.save_blockers(J, "depth", _cfg()) == ["LOO 3D RMS 25.00 mm > 10 mm"]
+
+    def test_nan_metric_ignored_and_thresholds_configurable(self):
+        J = _fake_J({"pnp": (3.0, float("nan"))})
+        assert hv.save_blockers(J, "pnp", _cfg()) == []
+        assert hv.save_blockers(J, "pnp", _cfg(sane_loo_px=2.0)) == ["LOO 2D RMS 3.00 px > 2 px"]
+
+    def test_unconverged_and_no_loo_block(self):
+        J = _fake_J({"depth": (0.1, 0.2)}, converged=False)
+        assert any("미수렴" in b for b in hv.save_blockers(J, "depth", _cfg()))
+        J = _fake_J({"depth": (None, None)})
+        assert any("--no-loo" in b for b in hv.save_blockers(J, "depth", _cfg()))
+
 
 # ------------------------------------------------------------------ legacy 회귀 (리팩터링 중 발견한 버그)
 

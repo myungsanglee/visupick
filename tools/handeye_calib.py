@@ -19,6 +19,9 @@ Hand-eye 캘리브레이션 CLI — 새 방식(v2)과 기존 방식(legacy) 실�
       (--learning-curve) learning_curve.csv/png, (--method both) legacy_comparison.csv,
       (--opencv-baseline) opencv_baseline.csv
 --final-source 를 주지 않으면 calibration_result.json 은 건드리지 않는다.
+--final-source 를 줘도 그 소스가 multi-start 미수렴이거나, LOO 가 상식선(--max-loo-mm / --max-loo-px)을 넘거나,
+LOO 를 안 돌렸으면(--no-loo) 저장을 거부하고 종료 코드 1 을 낸다 (--force 로만 강제 저장).
+--mode 를 생략했는데 세션에 mode 를 담은 calibration_result.json 이 없으면 eye_to_hand 로 계산하며 경고한다.
 """
 
 import argparse
@@ -64,7 +67,7 @@ def _parse_args(argv=None):
         "--mode",
         choices=["auto", "eye_to_hand", "eye_in_hand"],
         default="auto",
-        help="auto = 기존 calibration_result.json 의 mode, 없으면 eye_to_hand",
+        help="auto = 기존 calibration_result.json 의 mode, 없으면 eye_to_hand (경고 출력 — 새 세션이면 직접 지정 권장)",
     )
     ap.add_argument("--board", default="8x6", help="내부 코너 수 가로x세로 (기본 8x6)")
     ap.add_argument("--square", type=float, default=25.0, help="칸 크기 mm (기본 25)")
@@ -89,21 +92,41 @@ def _parse_args(argv=None):
     ap.add_argument("--lc-reps", type=int, default=20)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--final-source", choices=["pnp", "depth", "hybrid"], default=None, help="calibration_result.json 에 저장할 소스")
+    ap.add_argument(
+        "--max-loo-mm",
+        type=float,
+        default=hv.HandEyeConfig.sane_loo_mm,
+        help="LOO 3D RMS 상식선 mm — 넘으면 판정에 입력 확인 안내, --final-source 저장 거부",
+    )
+    ap.add_argument("--max-loo-px", type=float, default=hv.HandEyeConfig.sane_loo_px, help="LOO 2D RMS 상식선 px (위와 같음)")
+    ap.add_argument("--force", action="store_true", help="미수렴·상식선 초과·LOO 미실행이어도 --final-source 저장 (권장하지 않음)")
     ap.add_argument("--out", default=None, help="출력 폴더 (기본 <세션>/handeye_v2)")
     ap.add_argument("-v", "--verbose", action="store_true")
     return ap.parse_args(argv)
 
 
-def _resolve_mode(session: Path, mode: str) -> str:
+def _resolve_mode(session: Path, mode: str) -> tuple:
+    """(모드, 출처). 출처: 'arg'(--mode 로 지정) / 'file'(기존 calibration_result.json) / 'default'(근거 없이 기본값).
+
+    'default' 는 위험하다 — GUI 는 legacy 캘리브레이션을 돌려야 mode 를 파일에 남기므로, 데이터만 모은 새 세션은
+    실제 설치와 무관하게 eye_to_hand 로 계산된다. 그래서 호출 쪽이 경고를 띄운다."""
     if mode != "auto":
-        return mode
+        return mode, "arg"
     f = session / "calibration_result.json"
     if f.exists():
         try:
-            return json.loads(f.read_text()).get("mode", "eye_to_hand")
+            m = json.loads(f.read_text()).get("mode")
+            if m in ("eye_to_hand", "eye_in_hand"):
+                return m, "file"
         except Exception:
             pass
-    return "eye_to_hand"
+    return "eye_to_hand", "default"
+
+
+MODE_DEFAULT_WARNING = (
+    "⚠ 모드를 정할 근거가 없어(세션에 mode 가 담긴 calibration_result.json 없음) 기본값 eye_to_hand 로 계산합니다. "
+    "카메라가 로봇에 달려 있다면 --mode eye_in_hand 로 다시 실행하세요."
+)
 
 
 def run_legacy(session: Path, cfg: hv.HandEyeConfig, data: hv.SessionData, sources, loo: bool) -> dict:
@@ -238,10 +261,13 @@ def main(argv=None) -> int:
     sources = hv.SOURCES if a.source == "compare" else (a.source,)
     if a.final_source and a.final_source not in sources:
         sources = tuple(sorted(set(sources) | {a.final_source}, key=hv.SOURCES.index))
+    mode, mode_origin = _resolve_mode(session, a.mode)
+    if mode_origin == "default":
+        print(MODE_DEFAULT_WARNING, file=sys.stderr)
     cfg = hv.HandEyeConfig(
         board_size=(bw, bh),
         square_size=a.square,
-        mode=_resolve_mode(session, a.mode),
+        mode=mode,
         sources=tuple(sources),
         depth_plane=a.depth_plane,
         plane_ransac_thresh_mm=a.plane_thresh,
@@ -259,6 +285,8 @@ def main(argv=None) -> int:
         opencv_baseline=a.opencv_baseline,
         lc_reps=a.lc_reps,
         seed=a.seed,
+        sane_loo_mm=a.max_loo_mm,
+        sane_loo_px=a.max_loo_px,
     )
     if a.opencv_baseline and a.no_loo:
         print("--opencv-baseline 은 LOO 와 비교하는 기능이라 --no-loo 와 함께 쓸 수 없습니다.", file=sys.stderr)
@@ -281,7 +309,8 @@ def main(argv=None) -> int:
 
     res = hv.run(str(session), cfg, progress=_progress)
     J = res["json"]
-    extra_md = ""
+    J["config"]["mode_origin"] = mode_origin
+    extra_md = f"\n{MODE_DEFAULT_WARNING}\n" if mode_origin == "default" else ""
     if a.method == "both":
         leg = run_legacy(session, cfg, res["data"], cfg.sources, cfg.loo)
         md, rows = legacy_table(leg, J)
@@ -300,6 +329,17 @@ def main(argv=None) -> int:
     print(f"출력: {out_dir}  ({time.time() - t0:.0f}s)")
 
     if a.final_source:
+        blockers = hv.save_blockers(J, a.final_source, cfg)
+        if mode_origin == "default" and blockers:
+            blockers.append("모드가 근거 없는 기본값(eye_to_hand)")
+        if blockers and not a.force:
+            print(f"❌ '{a.final_source}' 결과를 저장하지 않았습니다 (calibration_result.json 그대로):", file=sys.stderr)
+            for b in blockers:
+                print(f"   - {b}", file=sys.stderr)
+            print(f"   {hv.mode_hint(cfg)}. 그래도 저장하려면 --force", file=sys.stderr)
+            return 1
+        if blockers:
+            print(f"⚠ --force: 다음 문제가 있지만 저장합니다 — {'; '.join(blockers)}", file=sys.stderr)
         X = np.array(J["sources"][a.final_source]["X"]["matrix"])
         extra = {
             "method": "handeye_v2",

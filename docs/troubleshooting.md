@@ -46,6 +46,7 @@ VisuPick 개발 중에 실제로 겪은 문제와 해결 과정을 모은 문서
 | [4.6](#46-로봇-모드가-계속---aut-속도-50-상한이-꺼져-있었다) | 리팩터링/안전 | 모드 라벨이 안 바뀌고 AUT 속도 상한이 꺼짐 | 믹스인 통합 때 import 누락 + 예외를 조용히 삼킴 |
 | [4.7](#47-cad-멀티-인스턴스-테스트가-가끔-실패한다) | 테스트 | CAD 멀티 인스턴스 테스트가 60회 중 1~2회 실패 | 대칭 물체의 180° 자세(정답)를 테스트가 오답 처리 |
 | [4.8](#48-캘리브레이션-결과창의-제외-포즈-이름이-틀렸다) | 캘리브레이션 | 결과창의 'outlier 제외' 포즈 이름이 실제와 다름 | 이름 목록과 관측 목록을 따로 만들어 검출 실패 시 한 칸씩 밀림 |
+| [4.9](#49-모드가-틀린-hand-eye-결과가--저장-되었다) | 캘리브레이션 | 모드가 틀려 LOO 수십 mm 인 hand-eye 결과가 그대로 저장됨 | auto 모드가 조용히 기본값으로 떨어지고, 저장 단계에 절대 기준(상식선) 검사가 없었음 |
 
 ---
 
@@ -363,6 +364,24 @@ VisuPick 개발 중에 실제로 겪은 문제와 해결 과정을 모은 문서
 - **해결**: 로드 단계(`load_legacy_observations`)가 **관측과 같은 순서로 이름을 함께** 모은다. 풀이(`solve_hand_eye_legacy`)는 그 이름을 그대로 쓴다. 결과 행렬은 바뀌지 않는다(두 실세션 6개 조합에서 비트 단위로 같음 — 두 세션은 검출 실패가 없어 이 버그가 드러나지 않았다).
 - **검증**: [tests/test_handeye_v2.py](../tests/test_handeye_v2.py) `TestLegacyNames` — 위 가상 세션에서 제외 목록 맨 앞이 pose_010 이고 pose_003 은 어디에도 없어야 한다. 옛 코드에서는 실패한다.
 - **교훈**: 같은 대상을 가리키는 리스트 두 개를 **다른 조건으로** 만들면 언젠가 어긋난다. 이름처럼 따라다니는 정보는 데이터와 **같은 자리에서 함께** 추가한다.
+
+### 4.9 모드가 틀린 hand-eye 결과가 '✅ 저장' 되었다
+
+*2026-12-10 · hand-eye v2 CLI 점검 중 발견*
+
+- **증상**: eye-in-hand 세션을 `tools/handeye_calib.py --final-source hybrid` 로 돌리면 eye_to_hand 로 계산됐다. LOO 오차가 약 60~90 mm(정상은 1 mm 안팎)인 결과가 `✅ 'hybrid' 결과를 … 저장` 으로 `calibration_result.json` 에 그대로 들어갔다. 판정 문구도 "계통 오차 — 물리 검증 필요" 여서 입력이 틀렸다는 단서를 주지 않았다.
+- **원인**: 세 가지가 겹쳤다.
+  1. `--mode auto` 는 세션의 `calibration_result.json` 에서 mode 를 읽는다. GUI 는 legacy 캘리브레이션을 돌려야 이 파일을 만들므로, 데이터만 모은 세션에서는 **아무 알림 없이** eye_to_hand 가 됐다.
+  2. 저장 단계에 결과 품질 검사가 없었다. 미수렴이든 LOO 가 수십 mm 든 그냥 썼다.
+  3. 판정(`verdict`)은 소스끼리 **상대 비교**만 했다. 모두 똑같이 엉망이면 "누가 덜 엉망인가"를 판정했다.
+- **어떻게 찾았나**: Ubuntu 22.04 VM 으로 옮긴 뒤 실측 세션이 없어서, 테스트용 가상 세션 렌더러(`tests/handeye_synth.write_session`)로 eye-to-hand 와 eye-in-hand 세션을 만들어 CLI 를 처음부터 끝까지 돌렸다. eye-in-hand 쪽 출력 첫 줄이 `모드 eye_to_hand` 였다. 보고서에서는 pnp·depth 가 미수렴인데 hybrid 는 '수렴'이었고, 그 X 가 정답과 수백 mm 달랐다. 여러 초기값이 **같은 틀린 답**에 모일 수 있어 수렴 검사만으로는 못 잡는다는 것도 이때 확인했다.
+- **해결**:
+  - `_resolve_mode` 가 출처(`arg`/`file`/`default`)를 함께 돌려주고, `default` 면 경고를 띄운다([tools/handeye_calib.py:108](../tools/handeye_calib.py#L108)).
+  - **모든** 소스의 LOO 가 상식선(3D 10 mm / 2D 10 px)을 넘으면 판정을 "결과를 쓰지 말 것, 모드부터 확인" 으로 바꾼다([handeye_v2.py:1054](../handeye_v2.py#L1054) `check_mode_suspect`).
+  - 저장할 소스가 미수렴이거나, 상식선을 넘거나, LOO 를 안 돌렸으면 저장을 거부한다(종료 코드 1, `--force` 로만 저장 — [handeye_v2.py:1070](../handeye_v2.py#L1070) `save_blockers`).
+  - 상식선은 실측 최악값(RealSense 3D 4.8 mm)의 약 2배로 잡아 정상 데이터는 막지 않는다. 근거는 [hand_eye_calibration.md](hand_eye_calibration.md) 7.10절.
+- **검증**: [tests/test_handeye_v2.py](../tests/test_handeye_v2.py) `test_cli_wrong_mode_refuses_save` 는 렌더링한 eye-in-hand 세션에서 다음을 확인한다: auto 면 경고·판정 변경·저장 거부(rc 1, 파일 없음), `--force` 면 저장, `--mode eye_in_hand` 면 정상 저장(X 오차 < 0.5 mm). `TestSanity` 는 실측 최악값이 통과하는지, 한 소스만 나쁠 때는 모드 의심으로 보지 않는지 확인한다.
+- **교훈**: "기본값으로 떨어짐" 은 조용하면 안 된다. 그리고 결과를 **실제로 쓰이는 곳에 쓰는 단계**에는 상대 비교가 아닌 **절대 기준**(상식선)이 하나는 있어야 한다. 수렴은 "답이 하나로 모였다"는 뜻이지 "맞다"는 뜻이 아니다.
 
 ---
 
